@@ -626,6 +626,49 @@ function serialize(p) {
   return s;
 }
 
+/* ---------- Shader-Doktor ----------
+   Kleine KIs vergessen oft, Minecraft-Uniforms anzumelden ("undeclared identifier").
+   Die Werkstatt ergänzt fehlende Anmeldungen selbst, mit den echten Typen von Iris/OptiFine. */
+const SHADER_DECLS = (() => {
+  const t = {};
+  const put = (type, names) => names.split(" ").forEach(n => { t[n] = type; });
+  put("mat4", "gbufferModelView gbufferModelViewInverse gbufferProjection gbufferProjectionInverse gbufferPreviousModelView gbufferPreviousProjection shadowModelView shadowModelViewInverse shadowProjection shadowProjectionInverse");
+  put("vec3", "cameraPosition previousCameraPosition sunPosition moonPosition shadowLightPosition upPosition fogColor skyColor eyePosition relativeEyePosition");
+  put("float", "frameTimeCounter frameTime viewWidth viewHeight aspectRatio near far rainStrength wetness sunAngle shadowAngle eyeAltitude centerDepthSmooth screenBrightness nightVision blindness darknessFactor fogStart fogEnd fogDensity");
+  put("int", "worldTime worldDay moonPhase isEyeInWater frameCounter heldItemId heldBlockLightValue heldItemId2 heldBlockLightValue2 fogMode");
+  put("ivec2", "eyeBrightness eyeBrightnessSmooth atlasSize");
+  put("sampler2D", "gcolor gdepth gnormal composite gaux1 gaux2 gaux3 gaux4 depthtex0 depthtex1 depthtex2 gdepthtex shadowtex0 shadowtex1 shadowcolor0 shadowcolor1 shadowcolor noisetex lightmap gtexture normals specular");
+  for (let i = 0; i < 16; i++) t["colortex" + i] = "sampler2D";
+  return t;
+})();
+const SHADER_ATTRS = { mc_Entity: "vec4", mc_midTexCoord: "vec2", at_tangent: "vec4" };
+function fixShaderFile(f) {
+  const isV = f.path.endsWith(".vsh"), src = f.content;
+  const vm = src.match(/#version\s+(\d+)/), modern = vm && +vm[1] >= 130;
+  const body = src.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
+  const declared = name => new RegExp(`\\b(?:uniform|attribute|in|varying|const|float|int|bool|vec[234]|ivec[234]|mat[234]|sampler2D|sampler2DShadow)\\s+(?:[\\w\\s,\\[\\]]*?,\\s*)?${name}\\b`).test(body) || new RegExp(`#define\\s+${name}\\b`).test(body);
+  const used = name => new RegExp(`\\b${name}\\b`).test(body);
+  const add = [];
+  for (const [name, type] of Object.entries(SHADER_DECLS)) if (used(name) && !declared(name)) add.push(`uniform ${type} ${name};`);
+  // "texture" als Textur der Blöcke (alte Schreibweise texture2D(texture, ...))
+  if (!modern && /texture2D\s*\(\s*texture\s*,/.test(body) && !declared("texture")) add.push("uniform sampler2D texture;");
+  if (isV) for (const [name, type] of Object.entries(SHADER_ATTRS)) if (used(name) && !declared(name)) add.push(`${modern ? "in" : "attribute"} ${type} ${name};`);
+  if (!add.length) return [];
+  const block = "// Von der Werkstatt ergänzt:\n" + add.join("\n") + "\n";
+  const m = src.match(/^[ \t]*#version[^\n]*\n(?:[ \t]*#extension[^\n]*\n)*/m);
+  f.content = m ? src.slice(0, m.index + m[0].length) + block + src.slice(m.index + m[0].length) : block + src;
+  return add.map(a => a.replace(/;$/, "").split(" ").pop());
+}
+function autoFixShaders(p) {
+  const fixes = [];
+  for (const f of p.files) if (f.type === "text" && /^shaders\/.+\.(vsh|fsh)$/.test(f.path)) {
+    const added = fixShaderFile(f);
+    if (added.length) fixes.push(`${f.path.split("/").pop()}: ${added.join(", ")}`);
+  }
+  p.autoFixes = fixes;
+  return fixes;
+}
+
 /* ---------- Auftrags-Prüfung ----------
    Aus der Beschreibung des Spielers wird abgeleitet, was im Projekt stecken MUSS.
    Fehlt etwas, gilt das als Fehler und die Selbstreparatur baut es nach. */
@@ -845,6 +888,7 @@ function check(p, mode, version) {
     const fns = p.files.filter(f => f.path.endsWith(".mcfunction")).length;
     if (fns) res.push({ level: "ok", text: `${fns} Funktion${fns > 1 ? "en" : ""}` });
   }
+  if (p.autoFixes && p.autoFixes.length) res.push({ level: "ok", text: `Shader-Doktor hat fehlende Anmeldungen ergänzt: ${p.autoFixes.join("; ")}` });
   // Auftrags-Prüfung: ist wirklich drin, was verlangt wurde?
   if (p.request) for (const r of requirementsFor(mode, p.request)) {
     const okR = r.test(p);
@@ -2027,6 +2071,7 @@ async function run(messages, label, { partialOf = null, round = 0, request = "" 
     show(text);
     if (!state.project.files.length) throw { code: "empty" };
     if (state.projMode === "mod") { setStatus("work", "Hole echte Fabric-Versionen …"); await applyFabricScaffold(state.project, state.projVersion); }
+    if (state.projMode === "shader") autoFixShaders(state.project);
     ok = true;
     finish(truncated ? "warn" : "ok", truncated ? "Die Antwort war zu lang und wurde abgeschnitten. Unvollständige Dateien sind markiert." : `Fertig: ${state.project.files.length} Dateien.`);
   } catch (e) {
@@ -2210,6 +2255,7 @@ async function deepBuild(desc) {
 
     // Schritt 3: Gradle-Dateien und Prüfung
     if (mode === "mod") { setStatus("work", "Schritt 3 von 3: Hole echte Fabric-Versionen …"); await applyFabricScaffold(state.project, version); }
+    if (mode === "shader") autoFixShaders(state.project);
     ok = true;
     finish("ok", `Fertig: ${state.project.files.length} Dateien, jede einzeln geschrieben.`);
   } catch (e) {
@@ -3121,6 +3167,7 @@ try {
     if (p.files.length) {
       Object.assign(state, { project: p, projMode: last.mode, projVersion: last.version, isExample: false });
       restored = true;
+      if (last.mode === "shader" && autoFixShaders(p).length) store.set("last-project", JSON.stringify({ ...last, raw: serialize(p) }));
     }
   }
 } catch {}
