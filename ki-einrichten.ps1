@@ -62,7 +62,7 @@ Start-Sleep -Seconds 2
 $app = Join-Path (Split-Path $ollama) 'ollama app.exe'
 if (Test-Path $app) { Start-Process $app } else { Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden }
 $bereit = $false
-for ($i = 0; $i -lt 30; $i++) {
+for ($i = 0; $i -lt 90; $i++) {
     try { Invoke-RestMethod 'http://localhost:11434/api/version' -TimeoutSec 2 | Out-Null; $bereit = $true; break } catch { Start-Sleep -Seconds 1 }
 }
 if (-not $bereit) { Schreib 'Ollama startet nicht. Starte die Ollama-App einmal selbst und probiere es dann nochmal.' 'Red'; return }

@@ -1798,6 +1798,7 @@ const Brain = (() => {
   const B = () => useOllama ? OllamaBrain : WebBrain;
   return {
     pick,
+    reset() { useOllama = null; },
     engine: () => useOllama ? "ollama" : "browser",
     async support() { if (await pick()) return { ok: true }; return WebBrain.support(); },
     async load(key, onProgress) { await pick(); return B().load(key, onProgress); },
@@ -3153,11 +3154,20 @@ async function runSpeedTest() {
 }
 $("speed").onclick = runSpeedTest;
 { const m = location.hash.match(/^#speedtest(?:-(klein|mittel|gross))?$/); if (m) { if (m[1]) $("brain").value = m[1]; setTimeout(runSpeedTest, 500); } }
-Brain.pick().then(ol => {
-  $("engine-info").textContent = ol
-    ? "KI-Motor: Ollama auf deinem PC ✓ (schnell, ohne Internet)"
-    : "KI-Motor: Browser (WebGPU). Auf manchen Computern sehr langsam – mit Ollama läuft die KI viel schneller (ki-einrichten.bat im Projekt).";
-});
+function showEngine(ol) {
+  const info = $("engine-info"); info.textContent = "";
+  if (ol) { info.textContent = "KI-Motor: Ollama auf deinem PC ✓ (schnell, ohne Internet)"; return; }
+  info.append("KI-Motor: Browser (WebGPU) – auf manchen Computern sehr langsam. Läuft Ollama? ");
+  const b = document.createElement("button"); b.className = "btn ghost"; b.type = "button"; b.textContent = "Mit Ollama verbinden";
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = "Verbinde … (Chrome fragt evtl. nach Erlaubnis: „Zulassen“ klicken)";
+    // Ein Klick erlaubt Chrome, nach der Erlaubnis für Programme auf diesem PC zu fragen
+    try { await fetch(OLLAMA_URL + "/api/tags", { signal: AbortSignal.timeout(60000) }); } catch {}
+    Brain.reset(); showEngine(await Brain.pick());
+  };
+  info.append(b);
+}
+Brain.pick().then(showEngine);
 Brain.support().then(s => { if (!s.ok) { showNoAI(s.why + " Das Beispiel, die 3D-Vorschau und der Download gehen trotzdem."); $("go").disabled = true; } });
 })();
 </script>
