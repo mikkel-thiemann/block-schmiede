@@ -1764,9 +1764,9 @@ const OLLAMA_URL = "http://localhost:11434";
 const OLLAMA_MODELS = { klein: "qwen2.5-coder:1.5b", mittel: "qwen2.5-coder:3b", gross: "qwen2.5-coder:7b" };
 const OllamaBrain = (() => {
   const CTX = 16384;
-  async function available() {
+  async function available(wait = 2500) {
     try {
-      const r = await fetch(OLLAMA_URL + "/api/tags", { signal: AbortSignal.timeout(2500) });
+      const r = await fetch(OLLAMA_URL + "/api/tags", { signal: AbortSignal.timeout(wait) });
       if (!r.ok) return null;
       const j = await r.json();
       return (j.models || []).map(m => m.name);
@@ -1843,14 +1843,23 @@ const Brain = (() => {
     return useOllama;
   }
   const B = () => useOllama ? OllamaBrain : WebBrain;
+  // Vor dem Bauen nochmal länger nach Ollama schauen: Chrome fragt dann evtl. nach der Erlaubnis
+  let retried = false;
+  async function ensure() {
+    await pick();
+    if (!useOllama && !retried) {
+      retried = true;
+      if (await OllamaBrain.available(30000)) { useOllama = true; if (typeof showEngine === "function") showEngine(true); }
+    }
+  }
   return {
     pick,
-    reset() { useOllama = null; },
+    reset() { useOllama = null; retried = false; },
     engine: () => useOllama ? "ollama" : "browser",
     async support() { if (await pick()) return { ok: true }; return WebBrain.support(); },
-    async load(key, onProgress) { await pick(); return B().load(key, onProgress); },
-    async generate(key, messages, opts) { await pick(); return B().generate(key, messages, opts); },
-    async speedTest(key, onProgress) { await pick(); return B().speedTest(key, onProgress); },
+    async load(key, onProgress) { await ensure(); return B().load(key, onProgress); },
+    async generate(key, messages, opts) { await ensure(); return B().generate(key, messages, opts); },
+    async speedTest(key, onProgress) { await ensure(); return B().speedTest(key, onProgress); },
     context: () => B().context(),
     loaded: () => useOllama ? "ollama" : WebBrain.loaded()
   };
@@ -3218,6 +3227,6 @@ function showEngine(ol) {
   info.append(b);
 }
 Brain.pick().then(showEngine);
-Brain.support().then(s => { if (!s.ok) { showNoAI(s.why + " Das Beispiel, die 3D-Vorschau und der Download gehen trotzdem."); $("go").disabled = true; } });
+Brain.support().then(s => { if (!s.ok) showNoAI("Die Browser-KI geht hier nicht (" + s.why.replace(/\.$/, "") + "). Nutze Ollama: Klick auf „Mit Ollama verbinden“ und erlaube in Chrome den Zugriff auf das lokale Netzwerk."); });
 })();
 </script>
