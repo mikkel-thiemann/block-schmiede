@@ -222,8 +222,8 @@ textarea.small { min-height: 84px; font-size: 14px; }
           <label class="label" for="brain">KI-Gehirn</label>
           <select id="brain">
             <option value="klein">Klein · schnell (ca. 1,5 GB)</option>
-            <option value="mittel">Mittel (ca. 2,5 GB)</option>
-            <option value="gross" selected>Gross · beste (ca. 5,5 GB)</option>
+            <option value="mittel" selected>Mittel (ca. 2,5 GB)</option>
+            <option value="gross">Gross · langsam, nur für starke Grafikkarten (ca. 5,5 GB)</option>
           </select>
         </div>
       </div>
@@ -1556,7 +1556,9 @@ const Brain = (() => {
       if (engine) { try { await engine.unload(); } catch {} engine = null; loadedKey = null; }
       const b = BRAINS[key], id = sup.f16 ? b.id : b.alt;
       const opts = { initProgressCallback: r => onProgress && onProgress(r) };
-      for (const size of [16384, 8192, 4096]) {
+      // Grössere Gehirne bekommen weniger Arbeitsgedächtnis, damit die Grafikkarte nicht überläuft
+      const sizes = key === "gross" ? [8192, 4096] : key === "mittel" ? [12288, 8192, 4096] : [16384, 8192, 4096];
+      for (const size of sizes) {
         try { engine = await webllm.CreateMLCEngine(id, opts, { context_window_size: size }); ctx = size; break; }
         catch (e) { if (size === 4096) throw { code: "load_failed", message: "Das KI-Gehirn konnte nicht starten (" + String(e && e.message || e).slice(0, 140) + "). Nimm ein kleineres Gehirn." }; }
       }
@@ -1570,8 +1572,12 @@ const Brain = (() => {
     if (signal && signal.aborted) throw { code: "cancelled" };
     const stop = () => { try { eng.interruptGenerate(); } catch {} };
     if (signal) signal.addEventListener("abort", stop);
-    let text = "", finish = null;
+    let text = "", finish = null, last = Date.now(), gotFirst = false, stalled = false;
     const clean = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, "");
+    // Aufpasser: kommt zu lange nichts, abbrechen statt ewig zu warten
+    const watchdog = setInterval(() => {
+      if (Date.now() - last > (gotFirst ? 90000 : 240000)) { stalled = true; stop(); }
+    }, 5000);
     try {
       const stream = await eng.chat.completions.create({
         messages, stream: true, temperature: 0.25, top_p: 0.9,
@@ -1581,13 +1587,16 @@ const Brain = (() => {
       for await (const ch of stream) {
         const c = ch.choices && ch.choices[0];
         const d = c && c.delta && c.delta.content;
-        if (d) { text += d; if (onText) onText({ text: clean(text) }); }
+        if (d) { text += d; last = Date.now(); gotFirst = true; if (onText) onText({ text: clean(text) }); }
         if (c && c.finish_reason) finish = c.finish_reason;
       }
     } catch (e) {
       if (signal && signal.aborted) throw { code: "cancelled", text: clean(text) };
-      throw { code: "gen_failed", text: clean(text), message: String(e && e.message || e).slice(0, 200) };
-    } finally { if (signal) signal.removeEventListener("abort", stop); }
+      const msg = String(e && e.message || e);
+      if (/device|lost|gpu|webgpu|out of memory|oom/i.test(msg)) { engine = null; loadedKey = null; throw { code: "gpu_lost", text: clean(text) }; }
+      throw { code: "gen_failed", text: clean(text), message: msg.slice(0, 200) };
+    } finally { clearInterval(watchdog); if (signal) signal.removeEventListener("abort", stop); }
+    if (stalled) throw { code: "too_slow", text: clean(text) };
     if (signal && signal.aborted) throw { code: "cancelled", text: clean(text) };
     return { text: clean(text), truncated: finish === "length" };
   }
@@ -1774,13 +1783,15 @@ zipStorePath=wrapper/dists
 /* ---------- Bauen ---------- */
 const ERRORS = {
   no_webgpu: null, no_download: null, load_failed: null,
-  gen_failed: "Die KI ist beim Schreiben abgestürzt. Versuche es nochmal oder nimm ein kleineres Gehirn."
+  gen_failed: "Die KI ist beim Schreiben abgestürzt. Versuche es nochmal oder nimm ein kleineres Gehirn.",
+  too_slow: "Die KI war zu langsam und wurde angehalten. Nimm ein kleineres Gehirn – das ist auf deinem Computer schneller.",
+  gpu_lost: "Die Grafikkarte war überlastet. Starte Chrome neu und nimm ein kleineres Gehirn."
 };
 let lastBuildTask = null;
 function progressText(r) {
   const pct = Math.round((r.progress || 0) * 100);
   const bar = $("loadbar"); bar.hidden = false; bar.firstElementChild.style.width = pct + "%";
-  return /cache|Loading model from cache/i.test(r.text || "") ? `KI-Gehirn wird gestartet … ${pct} %` : `KI-Gehirn wird heruntergeladen (nur beim ersten Mal) … ${pct} %`;
+  return /Loading model from cache|Loading GPU shader|Finish loading/i.test(r.text || "") ? `KI-Gehirn wird gestartet … ${pct} %` : `KI-Gehirn wird heruntergeladen (nur beim ersten Mal) … ${pct} %`;
 }
 async function run(messages, label, { partialOf = null, round = 0 } = {}) {
   if (state.busy) return;
@@ -1912,7 +1923,8 @@ async function deepBuild(desc) {
     const pr = await Brain.generate(key, [
       { role: "system", content: sys },
       { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\nPLANE ZUERST. Antworte NUR mit JSON in dieser Form, ohne weiteren Text:\n{"name":"Projektname","info":"ein Satz, was es macht","files":[{"path":"pfad/datei.ext","what":"was genau in dieser Datei steht"}],"guide":["Schritt 1","Schritt 2"]}\nListe ALLE Dateien auf, die das Projekt braucht (Texturen als .png).${mode === "mod" ? " Gradle-Dateien NICHT aufzählen, die macht die Werkstatt." : ""}` }
-    ], { signal: sig, maxTokens: 2000, onProgress });
+    ], { signal: sig, maxTokens: 1500, onProgress, onText: ({ text }) => setStatus("work", `Schritt 1 von 3: Ich plane das Projekt … (${text.length} Zeichen)`) });
+    console.debug("[Block-Schmiede] Plan:", pr.text);
     const plan = parsePlan(pr.text);
     if (!plan) { fallback = true; throw { code: "noplan" }; }
     plan.files = plan.files.filter(f => !(mode === "mod" && SCAFFOLD.test(f.path))).slice(0, 30);
