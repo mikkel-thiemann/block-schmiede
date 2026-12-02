@@ -6,7 +6,10 @@ Eine Werkstatt für Minecraft: Beschreibe einen **Shader**, eine **Fabric-Mod** 
 
 ## Was die Seite kann
 
-- **Eigene KI:** Ein Sprachmodell (Qwen3.5, klein/mittel/gross) läuft direkt im Browser auf deiner Grafikkarte (WebLLM + WebGPU). Kein Konto, keine Kosten, nach dem ersten Download auch offline. Braucht Chrome oder Edge.
+- **Eigene KI:** Ein Programmier-Sprachmodell (Qwen2.5-Coder, klein/mittel/gross) läuft auf deinem Computer. Kein Konto, keine Kosten, offline.
+  - **Mit Ollama (empfohlen, schnell):** `ki-einrichten.bat` doppelklicken. Das installiert Ollama, erlaubt der Webseite den Zugriff und lädt das Gehirn. Die Seite findet Ollama dann automatisch.
+  - **Ohne Ollama:** Die KI läuft im Browser über WebGPU (Chrome oder Edge). Auf manchen Laptops ist das sehr langsam – der Knopf „Geschwindigkeit testen“ zeigt, wie lange ein Projekt dauern würde.
+- **Auftrags-Prüfung:** Die Seite liest aus deiner Beschreibung ab, was drin sein muss (z.B. Wasser, Nebel, Schwert, Rezept, Zähler) und prüft danach, ob es wirklich gebaut wurde. Fehlt etwas, baut die Selbstreparatur es nach.
 - **Wissensbibliothek:** Geprüfte Bausteine für jede Minecraft-Version (Items, Blöcke, Essen, Werkzeuge, Rezepte, Erz-Erzeugung, Shader für Wasser, Wind, Nebel, Himmel, Schatten, Comic-Look, Datapack-Zähler, Trigger und mehr). Die KI sucht sich passend zum Auftrag die richtigen heraus.
 - **Gründlich-Modus:** Die KI plant zuerst alle Dateien und schreibt dann jede einzeln, mit den schon fertigen Dateien vor Augen.
 - **Selbstreparatur:** Nach dem Bauen prüft die Seite alle Dateien (Java-Klassen, Klammern, fehlende Klassen und Texturen, unbekannte Befehle, JSON) und testet Shader in der 3D-Vorschau. Findet sie Fehler, repariert die KI sie selbst (bis zu 3 Runden).

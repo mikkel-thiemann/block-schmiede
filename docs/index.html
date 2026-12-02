@@ -200,7 +200,7 @@ textarea.small { min-height: 84px; font-size: 14px; }
     <canvas id="logo" width="16" height="16" aria-hidden="true"></canvas>
     <div>
       <h1>Block-<span>Schmiede</span> KI</h1>
-      <p class="tagline">Beschreibe deinen Shader, deine Mod oder dein Datapack. Die eigene KI läuft direkt in deinem Browser, baut alle Dateien, prüft und repariert sie und packt sie dir als fertige ZIP-Datei.</p>
+      <p class="tagline">Beschreibe deinen Shader, deine Mod oder dein Datapack. Die eigene KI läuft auf deinem Computer (mit Ollama oder im Browser), baut alle Dateien, prüft und repariert sie und packt sie dir als fertige ZIP-Datei.</p>
     </div>
   </header>
 
@@ -240,6 +240,7 @@ textarea.small { min-height: 84px; font-size: 14px; }
 
       <label class="pv-check" for="deep"><input type="checkbox" id="deep" checked> Gründlich: erst planen, dann jede Datei einzeln schreiben</label>
       <label class="pv-check" for="autofix"><input type="checkbox" id="autofix" checked> Fehler selbst reparieren (prüft und testet, bis zu 3 Runden)</label>
+      <p class="hint" id="engine-info">KI-Motor wird gesucht …</p>
       <div class="row"><button class="btn ghost" id="speed" type="button">Geschwindigkeit testen</button><span class="hint" id="speed-out" role="status"></span></div>
       <div id="no-ai" class="notice bad" hidden></div>
       <button class="btn wide" id="go">Jetzt schmieden</button>
@@ -663,7 +664,7 @@ function requirementsFor(mode, desc) {
     if (has("seitenleiste", "sidebar", "anzeige", "anzeigen")) add("Anzeige in der Seitenleiste", "scoreboard objectives setdisplay sidebar ...", p => /setdisplay\s+sidebar/.test(fn(p)));
     if (has("kit", "bekommt", "bekommen", "geben", "give", "belohn", "starter")) add("Items geben", "give-Befehl in einer Funktion", p => /(^|\s)give\s/m.test(fn(p)));
     if (has("effekt", "speed", "schnell", "sprung", "unsichtbar", "stärke", "staerke", "regeneration")) add("Effekte", "effect give ... in einer Funktion", p => /effect\s+give/.test(fn(p)));
-    if (has("nachricht", "begrüß", "begrues", "willkommen", "chat", "sagt")) add("Chat-Nachricht", "tellraw @a ... in einer Funktion", p => /tellraw|(^|\s)say\s|title\s/m.test(fn(p)));
+    if (has("nachricht", "begrüß", "begrüss", "begrues", "willkommen", "chat", "sagt")) add("Chat-Nachricht", "tellraw @a ... in einer Funktion", p => /tellraw|(^|\s)say\s|title\s/m.test(fn(p)));
     if (has("rezept", "craft")) add("Rezept", "Rezept-JSON unter data/<ns>/recipe(s)/", p => p.files.some(f => /^data\/[^/]+\/recipes?\//.test(f.path)));
     if (has("wenn", "sobald", "isst", "benutzt", "tötet", "toetet", "stirbt")) add("Auslöser (wenn ... passiert)", "Advancement mit Trigger und rewards.function oder ein passender Selektor", p => p.files.some(f => /^data\/[^/]+\/advancements?\//.test(f.path)) || /scores=|deathCount|minecraft\.(used|custom|killed)/.test(fn(p) + filesText(p, /\.mcfunction$/)));
     for (const [w, id] of [["zombie", "zombie"], ["skelett", "skeleton"], ["creeper", "creeper"], ["spinne", "spider"], ["enderman", "enderman"], ["kuh", "cow"], ["schwein", "pig"], ["schaf", "sheep"]]) {
@@ -1579,10 +1580,33 @@ function recipeSnippet(v, ns, prefix) {
 @@ENDE
 (Format für ${v}: ${atLeast(v, "1.21.2") ? "Zutaten als einfacher Text" : 'Zutaten als {"item": ...}'}, Ergebnis mit ${I.components ? '"id"' : '"item"'}. Formloses Rezept: "type": "minecraft:crafting_shapeless", "ingredients": [ ... ])`;
 }
-function pickKnowledge(mode, version, text, budget) {
+function selectKnowledge(mode, text) {
   const t = (text || "").toLowerCase();
-  const list = KNOWLEDGE.filter(k => k.mode === mode).map(k => ({ k, score: k.always ? 100 : k.keys.reduce((s, w) => s + (t.includes(w) ? 1 : 0), 0) }));
-  list.sort((a, b) => b.score - a.score);
+  return KNOWLEDGE.filter(k => k.mode === mode).map(k => ({ k, score: k.always ? 100 : k.keys.reduce((s, w) => s + (t.includes(w) ? 1 : 0), 0) }))
+    .filter(x => x.score > 0).sort((a, b) => b.score - a.score);
+}
+/* Vorlage für genau eine Datei aus den passenden Bausteinen holen */
+function templateFor(mode, version, desc, path) {
+  const name = path.split("/").pop(), out = [];
+  // Pfade vergleichbar machen: Mod-ID/Namespace und Dateiname spielen keine Rolle, der Ordner schon
+  const shape = p => p.replace(/assets\/[^/]+\//, "assets/ID/").replace(/data\/(?!minecraft\/)[^/]+\//, "data/ID/").replace(/\/[a-z0-9_]+\.(json|png|mcfunction)$/, "/NAME.$1");
+  const want = shape(path);
+  for (const { k } of selectKnowledge(mode, desc)) {
+    const txt = k.text(version);
+    const re = /@@(?:DATEI|BILD): (\S+)\n([\s\S]*?)\n@@ENDE/g;
+    let m;
+    while ((m = re.exec(txt))) {
+      const kp = m[1];
+      const javaMatch = /\.java$/.test(name) && (kp.endsWith("/" + name) || (/Mod\.java$/.test(kp) && /Mod\.java$/.test(name) && !/^Mod[A-Z]/.test(name)));
+      if (kp === path || shape(kp) === want || javaMatch) out.push(`(Vorlage aus "${k.title}")\n${m[2]}`);
+    }
+    const notes = txt.replace(re, "").trim();
+    if (notes && notes.includes(name)) out.push(`(Zusatz aus "${k.title}")\n${notes}`);
+  }
+  return out.join("\n\n").slice(0, 6000);
+}
+function pickKnowledge(mode, version, text, budget) {
+  const list = selectKnowledge(mode, text);
   let out = "", used = 0;
   for (const { k, score } of list) {
     if (score <= 0) continue;
@@ -1608,7 +1632,7 @@ const BRAINS = {
   gross: { id: "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-7B-Instruct-q4f32_1-MLC", name: "Gross" }
 };
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.86/+esm";
-const Brain = (() => {
+const WebBrain = (() => {
   let webllm = null, engine = null, loadedKey = null, ctx = 4096, busyLoad = null;
   async function support() {
     if (!navigator.gpu) return { ok: false, why: "Dein Browser kann WebGPU nicht. Öffne die Seite in Chrome oder Edge." };
@@ -1689,6 +1713,102 @@ const Brain = (() => {
   return { generate, support, load, speedTest, context: () => ctx, loaded: () => loadedKey };
 })();
 
+/* ---------- Ollama: die KI läuft als Programm direkt auf dem PC (viel schneller als im Browser) ---------- */
+const OLLAMA_URL = "http://localhost:11434";
+const OLLAMA_MODELS = { klein: "qwen2.5-coder:1.5b", mittel: "qwen2.5-coder:3b", gross: "qwen2.5-coder:7b" };
+const OllamaBrain = (() => {
+  const CTX = 16384;
+  async function available() {
+    try {
+      const r = await fetch(OLLAMA_URL + "/api/tags", { signal: AbortSignal.timeout(2500) });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return (j.models || []).map(m => m.name);
+    } catch { return null; }
+  }
+  async function* lines(res) {
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) yield JSON.parse(l); }
+    }
+    if (buf.trim()) yield JSON.parse(buf);
+  }
+  async function load(key, onProgress) {
+    const model = OLLAMA_MODELS[key], have = await available();
+    if (!have) throw { code: "no_ollama", message: "Ollama läuft nicht. Starte Ollama oder führe ki-einrichten.bat aus." };
+    if (have.some(n => n === model || n === model + ":latest")) return model;
+    // Gehirn einmalig herunterladen
+    const res = await fetch(OLLAMA_URL + "/api/pull", { method: "POST", body: JSON.stringify({ model, stream: true }) });
+    if (!res.ok) throw { code: "load_failed", message: "Ollama konnte das Gehirn nicht herunterladen." };
+    for await (const j of lines(res)) {
+      if (j.error) throw { code: "load_failed", message: "Ollama: " + j.error };
+      if (onProgress) onProgress({ progress: j.total ? (j.completed || 0) / j.total : 0, text: "Fetching " + (j.status || "") });
+    }
+    return model;
+  }
+  async function generate(key, messages, { onText, signal, onProgress, maxTokens }) {
+    const model = await load(key, onProgress);
+    const ctl = new AbortController();
+    const stop = () => ctl.abort();
+    if (signal) { if (signal.aborted) throw { code: "cancelled" }; signal.addEventListener("abort", stop); }
+    let text = "", finish = null, last = Date.now(), gotFirst = false, stalled = false, stats = null;
+    const watchdog = setInterval(() => { if (Date.now() - last > (gotFirst ? 90000 : 240000)) { stalled = true; stop(); } }, 5000);
+    try {
+      const res = await fetch(OLLAMA_URL + "/api/chat", { method: "POST", signal: ctl.signal, body: JSON.stringify({
+        model, messages, stream: true, options: { temperature: 0.25, top_p: 0.9, num_ctx: CTX, num_predict: maxTokens || 7000 } }) });
+      if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text()).slice(0, 200));
+      for await (const j of lines(res)) {
+        if (j.error) throw new Error(j.error);
+        const d = j.message && j.message.content;
+        if (d) { text += d; last = Date.now(); gotFirst = true; if (onText) onText({ text }); }
+        if (j.done) { finish = j.done_reason; stats = j; }
+      }
+    } catch (e) {
+      if (signal && signal.aborted) throw { code: "cancelled", text };
+      if (stalled) throw { code: "too_slow", text };
+      throw { code: "gen_failed", text, message: "Ollama: " + String(e && e.message || e).slice(0, 200) };
+    } finally { clearInterval(watchdog); if (signal) signal.removeEventListener("abort", stop); }
+    return { text, truncated: finish === "length", stats };
+  }
+  async function speedTest(key, onProgress) {
+    const t = performance.now();
+    const r = await generate(key, [{ role: "user", content: "Erkläre in 5 Sätzen, was ein Minecraft-Shader ist." }], { maxTokens: 96, onProgress });
+    const s = r.stats || {};
+    return {
+      decode: s.eval_count && s.eval_duration ? s.eval_count / (s.eval_duration / 1e9) : 0,
+      prefill: s.prompt_eval_count && s.prompt_eval_duration ? s.prompt_eval_count / (s.prompt_eval_duration / 1e9) : 0,
+      secs: (performance.now() - t) / 1000
+    };
+  }
+  return { available, load, generate, speedTest, context: () => CTX };
+})();
+
+/* Welcher Motor? Ollama, wenn es läuft (schnell), sonst die Browser-KI */
+const Brain = (() => {
+  let useOllama = null;
+  async function pick() {
+    if (useOllama !== null) return useOllama;
+    useOllama = !!(await OllamaBrain.available());
+    return useOllama;
+  }
+  const B = () => useOllama ? OllamaBrain : WebBrain;
+  return {
+    pick,
+    engine: () => useOllama ? "ollama" : "browser",
+    async support() { if (await pick()) return { ok: true }; return WebBrain.support(); },
+    async load(key, onProgress) { await pick(); return B().load(key, onProgress); },
+    async generate(key, messages, opts) { await pick(); return B().generate(key, messages, opts); },
+    async speedTest(key, onProgress) { await pick(); return B().speedTest(key, onProgress); },
+    context: () => B().context(),
+    loaded: () => useOllama ? "ollama" : WebBrain.loaded()
+  };
+})();
+
 /* ---------- Beispiele, damit auch kleine Modelle das Format treffen ---------- */
 function exampleFor(mode, version) {
   if (mode === "shader") return { q: "AUFTRAG DES SPIELERS:\nWarmes Abendlicht mit kräftigeren Farben und einer weichen Vignette.", a: EXAMPLE_RAW };
@@ -1752,7 +1872,7 @@ function mergeProject(base, upd) {
     const i = files.findIndex(o => o.path === f.path);
     if (i >= 0) files[i] = f; else files.push(f);
   }
-  return { name: upd.name || base.name, info: upd.info || base.info, files, guide: upd.guide.length ? upd.guide : base.guide, done: upd.done };
+  return { name: upd.name || base.name, info: upd.info || base.info, files, guide: upd.guide.length ? upd.guide : base.guide, done: upd.done, request: base.request };
 }
 
 /* ---------- Echte Gradle-Dateien für Fabric-Mods ---------- */
@@ -1879,7 +1999,7 @@ function progressText(r) {
   const bar = $("loadbar"); bar.hidden = false; bar.firstElementChild.style.width = pct + "%";
   return /Loading model from cache|Loading GPU shader|Finish loading/i.test(r.text || "") ? `KI-Gehirn wird gestartet … ${pct} %` : `KI-Gehirn wird heruntergeladen (nur beim ersten Mal) … ${pct} %`;
 }
-async function run(messages, label, { partialOf = null, round = 0 } = {}) {
+async function run(messages, label, { partialOf = null, round = 0, request = "" } = {}) {
   if (state.busy) return;
   state.busy = true; state.followLast = true;
   state.ctl = new AbortController();
@@ -1891,6 +2011,7 @@ async function run(messages, label, { partialOf = null, round = 0 } = {}) {
   renderProject(true);
   const show = text => {
     const upd = parse(text);
+    if (!partialOf) upd.request = request;
     state.project = partialOf ? mergeProject(partialOf, upd) : upd;
     const f = upd.files[upd.files.length - 1];
     setStatus("work", label + " " + (f && !f.closed ? `Schreibt ${f.path} …` : upd.guide.length ? "Schreibt die Anleitung …" : upd.files.length ? `${upd.files.length} Dateien fertig, weiter geht's …` : "Denkt nach …"));
@@ -1913,7 +2034,7 @@ async function run(messages, label, { partialOf = null, round = 0 } = {}) {
     if (e && e.text) show(e.text);
     if (e && e.code === "cancelled") finish("err", "Gestoppt. Was schon fertig war, bleibt hier.");
     else if (e && e.code === "empty") finish("err", "Die KI hat keine Dateien im richtigen Format geschrieben. Versuch es nochmal oder nimm ein grösseres Gehirn.");
-    else if (e && (e.code === "no_webgpu" || e.code === "no_download" || e.code === "load_failed")) { finish("err", e.message); if (e.code !== "load_failed") showNoAI(e.message); }
+    else if (e && (e.code === "no_webgpu" || e.code === "no_download" || e.code === "load_failed" || e.code === "no_ollama")) { finish("err", e.message); if (e.code !== "load_failed") showNoAI(e.message); }
     else finish("err", (e && ERRORS[e.code]) || (e && e.message) || "Etwas ist schiefgegangen. Versuche es nochmal.");
     if (!state.project.files.length || (partialOf && state.project === partialOf)) Object.assign(state, before);
   }
@@ -1972,6 +2093,35 @@ function parsePlan(text) {
   }
   return files.length ? { name: String(j.name || ""), info: String(j.info || ""), guide: Array.isArray(j.guide) ? j.guide.map(String) : [], files } : null;
 }
+/* Shader-Plan direkt aus dem Auftrag: spart einen langsamen KI-Schritt und vergisst nichts */
+function shaderPlan(desc) {
+  const d = desc.toLowerCase(), has = (...w) => w.some(x => d.includes(x));
+  const files = [], add = (path, what) => { if (!files.some(f => f.path === path)) files.push({ path, what }); };
+  const water = has("wasser", "water", "welle", "meer", "glitzer", "ozean", "fluss");
+  const wind = has("wind", "wehen", "weht", "blätter", "blaetter", "wiegen", "pflanzen");
+  const fog = has("nebel", "fog", "dunst", "neblig");
+  const comic = has("comic", "umriss", "outline", "cartoon");
+  const sky = has("himmel", "sky", "sonnenuntergang", "sonnenaufgang");
+  const shadow = has("schatten", "shadow");
+  if (water || wind) add("shaders/block.properties", "Block-IDs für " + [water && "Wasser (10001)", wind && "Blätter (10002) und Pflanzen (10003)"].filter(Boolean).join(" und "));
+  add("shaders/gbuffers_terrain.vsh", "Blöcke: Position, Texturkoordinaten, Lightmap" + (wind ? ", wehende Blätter und Pflanzen" : "") + (shadow ? ", shadowPos berechnen" : ""));
+  add("shaders/gbuffers_terrain.fsh", "Blöcke: Textur mal Farbe mal Lightmap" + (shadow ? ", Schatten aus shadowtex0" : ""));
+  if (water) { add("shaders/gbuffers_water.vsh", "Wasser: Wellen-Bewegung, viewPos und isWater an das .fsh geben"); add("shaders/gbuffers_water.fsh", "Wasser: Farbe, Glitzern in der Sonne, Durchsichtigkeit"); }
+  if (sky) { add("shaders/gbuffers_skybasic.vsh", "Himmel: viewPos an das .fsh geben"); add("shaders/gbuffers_skybasic.fsh", "Himmel: Farbverlauf, Sonnenschein"); }
+  if (shadow) { add("shaders/shadow.vsh", "Schattenkarte mit Verzerrung"); add("shaders/shadow.fsh", "Schattenkarte schreiben"); }
+  if (fog || comic) { add("shaders/composite.vsh", "Vollbild-Durchgang: texcoord weitergeben"); add("shaders/composite.fsh", [fog && "Nebel aus der Tiefe (depthtex0, fogColor)", comic && "Comic-Umrisse aus der Tiefe"].filter(Boolean).join(" und ")); }
+  add("shaders/final.vsh", "Vollbild: texcoord weitergeben");
+  add("shaders/final.fsh", "Farben, Sättigung, Kontrast und Einstellungen (#define mit Optionen)" + (has("bloom", "leucht", "glow") ? ", Leuchten (Bloom)" : "") + (has("unterwasser", "tauch") ? ", Unterwasser-Effekt" : "") + (has("vignette") ? ", Vignette" : ""));
+  add("shaders/shaders.properties", "screen= und sliders= mit allen #define-Optionen");
+  add("shaders/lang/de_de.lang", "deutsche Namen der Optionen");
+  add("shaders/lang/en_us.lang", "englische Namen der Optionen");
+  const name = desc.replace(/[^\wäöüÄÖÜ ]+/g, " ").trim().split(/\s+/).slice(0, 3).join(" ") || "Mein Shader";
+  return { name, info: desc.slice(0, 140), guide: [
+    "Installiere Iris (mit Fabric) oder OptiFine für deine Minecraft-Version.",
+    "Lade die ZIP herunter und lege sie unverändert in .minecraft/shaderpacks (oder nutze den Block-Schmiede Starter).",
+    "Im Spiel: Optionen > Grafik > Shaderpakete, den Shader auswählen und auf Fertig klicken."
+  ], files };
+}
 const SCAFFOLD = /^(build\.gradle|settings\.gradle|gradle\.properties|gradle\/wrapper\/gradle-wrapper\.properties|gradlew(\.bat)?)$/;
 function fileOrder(path) {
   // Wichtige Dateien zuerst, damit spätere Dateien darauf aufbauen
@@ -2003,16 +2153,23 @@ async function deepBuild(desc) {
     $("loadbar").hidden = true;
     const know = pickKnowledge(mode, version, desc, knowledgeBudget());
     const sys = systemPrompt(mode, version, know);
+    const sysShort = systemPrompt(mode, version);       // für einzelne Dateien: Vorlage statt ganzer Bibliothek
+    state.project.request = desc;
+    const reqs = requirementsFor(mode, desc);
+    const reqText = reqs.length ? "DER AUFTRAG VERLANGT (wird danach automatisch geprüft):\n" + reqs.map(r => `- ${r.label}: ${r.hint}`).join("\n") + "\n\n" : "";
 
-    // Schritt 1: Plan
+    // Schritt 1: Plan (Shader: fest aus den Bausteinen, sonst von der KI)
     setStatus("work", "Schritt 1 von 3: Ich plane das Projekt …");
+    let plan = mode === "shader" ? shaderPlan(desc) : null;
+    if (!plan) {
     const pr = await Brain.generate(key, [
       { role: "system", content: sys },
       { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\nPLANE ZUERST. Antworte NUR mit JSON in dieser Form, ohne weiteren Text:\n{"name":"Projektname","info":"ein Satz, was es macht","files":[{"path":"pfad/datei.ext","what":"was genau in dieser Datei steht"}],"guide":["Schritt 1","Schritt 2"]}\nListe ALLE Dateien auf, die das Projekt braucht (Texturen als .png).${mode === "mod" ? " Gradle-Dateien NICHT aufzählen, die macht die Werkstatt." : ""}` }
     ], { signal: sig, maxTokens: 1500, onProgress, onText: ({ text }) => setStatus("work", `Schritt 1 von 3: Ich plane das Projekt … (${text.length} Zeichen)`) });
     console.debug("[Block-Schmiede] Plan:", pr.text);
-    const plan = parsePlan(pr.text);
+    plan = parsePlan(pr.text);
     if (!plan) { fallback = true; throw { code: "noplan" }; }
+    }
     plan.files = plan.files.filter(f => !(mode === "mod" && SCAFFOLD.test(f.path))).slice(0, 30);
     plan.files.sort((a, b) => fileOrder(a.path) - fileOrder(b.path));
     Object.assign(state.project, { name: plan.name, info: plan.info, guide: plan.guide });
@@ -2028,9 +2185,10 @@ async function deepBuild(desc) {
       const slot = { path: pf.path, type: isImg ? "image" : "text", content: isImg ? "" : "", closed: false, pixels: { pal: {}, rows: [] } };
       state.project.files.push(slot);
       renderProject(true);
+      const tpl = templateFor(mode, version, desc, pf.path);
       const res = await Brain.generate(key, [
-        { role: "system", content: sys },
-        { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\nPROJEKTPLAN (alle Dateien):\n${planText}\n\nSCHON GESCHRIEBEN:\n${shown}\n\nSchreibe jetzt NUR die Datei "${pf.path}" (${pf.what || "siehe Plan"}). Sie muss zu den anderen Dateien passen (gleiche Namen, Pakete, IDs). Antworte nur so:\n${tag}: ${pf.path}\n<kompletter Inhalt>\n@@ENDE` }
+        { role: "system", content: tpl ? sysShort : sys },
+        { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\n${reqText}PROJEKTPLAN (alle Dateien):\n${planText}\n\nSCHON GESCHRIEBEN:\n${shown}\n\n${tpl ? `GEPRÜFTE VORLAGE für diese Datei (übernimm den Aufbau, passe Namen, Farben und Werte an den Auftrag an):\n${tpl}\n\n` : ""}Schreibe jetzt NUR die Datei "${pf.path}" (${pf.what || "siehe Plan"}). Sie muss zu den anderen Dateien passen (gleiche Namen, Pakete, IDs, varying-Variablen). Antworte nur so:\n${tag}: ${pf.path}\n<kompletter Inhalt>\n@@ENDE` }
       ], {
         signal: sig, maxTokens: isImg ? 900 : 3500, onProgress,
         onText: ({ text }) => {
@@ -2058,7 +2216,7 @@ async function deepBuild(desc) {
     $("loadbar").hidden = true;
     if (e && e.code === "cancelled") finish("err", "Gestoppt. Was schon fertig war, bleibt hier.");
     else if (e && e.code === "noplan") finish("err", "Der Plan hat nicht geklappt. Ich baue das Projekt in einem Stück.");
-    else if (e && (e.code === "no_webgpu" || e.code === "no_download" || e.code === "load_failed")) { finish("err", e.message); if (e.code !== "load_failed") showNoAI(e.message); }
+    else if (e && (e.code === "no_webgpu" || e.code === "no_download" || e.code === "load_failed" || e.code === "no_ollama")) { finish("err", e.message); if (e.code !== "load_failed") showNoAI(e.message); }
     else finish("err", (e && ERRORS[e.code]) || (e && e.message) || "Etwas ist schiefgegangen. Versuche es nochmal.");
     state.project.files = state.project.files.filter(f => f.content);
     if (!state.project.files.length) Object.assign(state, before);
@@ -2077,9 +2235,9 @@ function quickBuild(desc) {
     { role: "system", content: systemPrompt(state.mode, state.version, pickKnowledge(state.mode, state.version, desc, knowledgeBudget())) },
     { role: "user", content: ex.q },
     { role: "assistant", content: ex.a },
-    { role: "user", content: "AUFTRAG DES SPIELERS:\n" + desc }
+    { role: "user", content: "AUFTRAG DES SPIELERS:\n" + desc + "\n\n" + requirementsFor(state.mode, desc).map(r => `Muss enthalten: ${r.label} (${r.hint})`).join("\n") }
   ];
-  return run(messages, "");
+  return run(messages, "", { request: desc });
 }
 function buildNew() {
   const desc = $("desc").value.trim();
@@ -2984,7 +3142,7 @@ async function runSpeedTest() {
     $("loadbar").hidden = true;
     // Ein Shader hat etwa 2500 Wort-Stücke Ausgabe und 4000 Eingabe (Gründlich: mehrfach)
     const mins = r.decode > 0 ? Math.max(1, Math.round((2500 / r.decode + 12000 / Math.max(r.prefill, 1)) / 60)) : null;
-    const verdict = r.decode >= 8 ? "Gut!" : r.decode >= 3 ? "Geht, aber langsam." : "Zu langsam für dieses Gehirn – nimm ein kleineres.";
+    const verdict = r.decode >= 8 ? "Gut!" : r.decode >= 3 ? "Geht, aber langsam." : Brain.engine() === "browser" ? "Zu langsam im Browser – richte Ollama ein (ki-einrichten.bat), dann läuft die KI direkt auf deinem PC und ist viel schneller." : "Zu langsam für dieses Gehirn – nimm ein kleineres.";
     out.textContent = `${BRAINS[key].name}: schreibt ${r.decode.toFixed(1)} Wort-Stücke/s, liest ${Math.round(r.prefill)}/s. Ein Projekt dauert etwa ${mins ?? "?"} Min. ${verdict}`;
     document.title = `Speed ${key}: ${r.decode.toFixed(1)}/${Math.round(r.prefill)}`;
     store.set("speed-" + key, JSON.stringify(r));
@@ -2996,6 +3154,11 @@ async function runSpeedTest() {
 }
 $("speed").onclick = runSpeedTest;
 { const m = location.hash.match(/^#speedtest(?:-(klein|mittel|gross))?$/); if (m) { if (m[1]) $("brain").value = m[1]; setTimeout(runSpeedTest, 500); } }
+Brain.pick().then(ol => {
+  $("engine-info").textContent = ol
+    ? "KI-Motor: Ollama auf deinem PC ✓ (schnell, ohne Internet)"
+    : "KI-Motor: Browser (WebGPU). Auf manchen Computern sehr langsam – mit Ollama läuft die KI viel schneller (ki-einrichten.bat im Projekt).";
+});
 Brain.support().then(s => { if (!s.ok) { showNoAI(s.why + " Das Beispiel, die 3D-Vorschau und der Download gehen trotzdem."); $("go").disabled = true; } });
 })();
 </script>
