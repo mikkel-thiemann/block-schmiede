@@ -222,9 +222,9 @@ textarea.small { min-height: 84px; font-size: 14px; }
         <div class="field">
           <label class="label" for="brain">KI-Gehirn</label>
           <select id="brain">
-            <option value="klein">Klein · schnell (ca. 1,5 GB)</option>
-            <option value="mittel" selected>Mittel (ca. 2,5 GB)</option>
-            <option value="gross">Gross · langsam, nur für starke Grafikkarten (ca. 5,5 GB)</option>
+            <option value="klein">Klein · schnell (ca. 1 GB)</option>
+            <option value="mittel" selected>Mittel (ca. 2 GB)</option>
+            <option value="gross">Gross · für starke Grafikkarten (ca. 4,5 GB)</option>
           </select>
         </div>
       </div>
@@ -240,6 +240,7 @@ textarea.small { min-height: 84px; font-size: 14px; }
 
       <label class="pv-check" for="deep"><input type="checkbox" id="deep" checked> Gründlich: erst planen, dann jede Datei einzeln schreiben</label>
       <label class="pv-check" for="autofix"><input type="checkbox" id="autofix" checked> Fehler selbst reparieren (prüft und testet, bis zu 3 Runden)</label>
+      <div class="row"><button class="btn ghost" id="speed" type="button">Geschwindigkeit testen</button><span class="hint" id="speed-out" role="status"></span></div>
       <div id="no-ai" class="notice bad" hidden></div>
       <button class="btn wide" id="go">Jetzt schmieden</button>
       <button class="btn stop wide" id="stop" hidden>Stopp</button>
@@ -581,6 +582,7 @@ function parse(text) {
     const t = line.trim();
     if (t.startsWith("@@PROJEKT:")) { out.name = t.slice(10).trim(); continue; }
     if (t.startsWith("@@INFO:")) { out.info = t.slice(7).trim(); continue; }
+    if (t.startsWith("@@AUFTRAG:")) { out.request = t.slice(10).trim().replace(/\\n/g, "\n"); continue; }
     if (t.startsWith("@@DATEI:") || t.startsWith("@@BILD:")) {
       const isImg = t.startsWith("@@BILD:");
       const path = cleanPath(t.slice(isImg ? 7 : 8));
@@ -618,10 +620,75 @@ function parsePixels(src) {
   return { pal, rows: rows.slice(0, 64) };
 }
 function serialize(p) {
-  let s = `@@PROJEKT: ${p.name}\n@@INFO: ${p.info}\n`;
+  let s = `@@PROJEKT: ${p.name}\n@@INFO: ${p.info}\n` + (p.request ? `@@AUFTRAG: ${p.request.replace(/\n/g, "\\n")}\n` : "");
   for (const f of p.files) s += `${f.type === "image" ? "@@BILD" : "@@DATEI"}: ${f.path}\n${f.content.replace(/\n$/, "")}\n@@ENDE\n`;
   s += "@@ANLEITUNG\n" + p.guide.map((g, i) => `${i + 1}. ${g}`).join("\n") + "\n@@FERTIG";
   return s;
+}
+
+/* ---------- Auftrags-Prüfung ----------
+   Aus der Beschreibung des Spielers wird abgeleitet, was im Projekt stecken MUSS.
+   Fehlt etwas, gilt das als Fehler und die Selbstreparatur baut es nach. */
+function filesText(p, re) { return p.files.filter(f => f.type === "text" && re.test(f.path)).map(f => f.content).join("\n"); }
+function requirementsFor(mode, desc) {
+  const d = (desc || "").toLowerCase(), has = (...w) => w.some(x => d.includes(x)), out = [];
+  const add = (label, hint, test) => out.push({ label, hint, test });
+  if (mode === "shader") {
+    const post = p => filesText(p, /^shaders\/(composite\d*|deferred\d*|final)\.fsh$/);
+    if (has("wasser", "water", "welle", "meer", "glitzer", "ozean", "fluss")) add("Wasser-Effekt", "lege shaders/gbuffers_water.vsh und .fsh an (Baustein Wasser)", p => /gbuffers_water\.fsh/.test(p.files.map(f => f.path).join(" ")));
+    if (has("nebel", "fog", "dunst", "neblig")) add("Nebel", "Nebel mit depthtex0 und fogColor in composite.fsh (Baustein Nebel)", p => /depthtex[01]/.test(post(p)) && /fog/i.test(post(p)));
+    if (has("himmel", "sky", "sonnenuntergang", "sonnenaufgang", "sternen")) add("Eigener Himmel", "shaders/gbuffers_skybasic.vsh/.fsh anlegen (Baustein Himmel)", p => p.files.some(f => /gbuffers_sky(basic|textured)\.fsh$/.test(f.path)) || /depth\s*>=?\s*1\.0|depth\s*==\s*1\.0/.test(post(p)));
+    if (has("schatten", "shadow")) add("Schatten", "shadow.vsh/.fsh und shadowtex0 in gbuffers_terrain.fsh (Baustein Schatten)", p => p.files.some(f => f.path === "shaders/shadow.fsh") && /shadowtex0/.test(filesText(p, /gbuffers_terrain\.fsh$/)));
+    if (has("wind", "wehen", "weht", "blätter", "blaetter", "wiegen", "pflanzen bewegen")) add("Wehende Blätter/Pflanzen", "mc_Entity in gbuffers_terrain.vsh und shaders/block.properties (Baustein Wind)", p => /mc_Entity/.test(filesText(p, /gbuffers_terrain\.vsh$/)) && p.files.some(f => f.path === "shaders/block.properties"));
+    if (has("comic", "umriss", "outline", "cartoon", "cel-")) add("Comic-Umrisse", "Kanten aus depthtex0 in composite.fsh (Baustein Comic)", p => /depthtex0/.test(post(p)) && /edge|kante|umriss|outline/i.test(post(p)));
+    if (has("bloom", "leucht", "glow", "strahl")) add("Leuchten (Bloom)", "Bloom-Schleife in final.fsh (Baustein Farben)", p => /for\s*\(/.test(post(p)));
+    if (has("unterwasser", "unter wasser", "tauch")) add("Unterwasser-Effekt", "isEyeInWater in final.fsh benutzen", p => /isEyeInWater/.test(post(p)));
+    if (has("vignette", "dunkle ränder", "dunkle raender")) add("Vignette", "dunkle Bildränder in final.fsh", p => /vignette|dot\s*\(\s*\w+\s*,\s*\w+\s*\)|distance\s*\(\s*texcoord/i.test(post(p)));
+    if (has("farb", "sättig", "saettig", "kontrast", "warm", "kalt", "bunt", "hell")) add("Farbanpassung", "final.vsh und final.fsh anlegen", p => p.files.some(f => f.path === "shaders/final.fsh"));
+  }
+  if (mode === "mod") {
+    const java = p => filesText(p, /\.java$/);
+    if (has("essen", "food", "pizza", "apfel", "kuchen", "brot", "snack", "frucht", "burger")) add("Essen", "ein Item mit .food(...) registrieren (Baustein Essen)", p => /\.food\s*\(|FoodComponent/.test(java(p)));
+    if (has("schwert", "sword")) add("Schwert", "ein Schwert registrieren (Baustein Schwert)", p => /SwordItem|\.sword\s*\(/.test(java(p)));
+    if (has("spitzhacke", "pickaxe")) add("Spitzhacke", "eine Spitzhacke registrieren (Baustein Schwert und Werkzeuge)", p => /PickaxeItem|\.pickaxe\s*\(/.test(java(p)));
+    if (has("axt", "axe")) add("Axt", "eine Axt registrieren", p => /AxeItem|\.axe\s*\(/.test(java(p)));
+    if (has("block", "erz", "ore", "lampe")) add("Neuer Block", "einen Block mit BlockItem registrieren (Baustein Block)", p => /Registr(y|ies)\.BLOCK/.test(java(p)));
+    if (has("leucht", "licht", "lampe", "glüh", "glueh")) add("Leuchtender Block", ".luminance(state -> 15) in den Block-Settings", p => /luminance/.test(java(p)));
+    if ((has("erz", "ore") && has("welt", "generier", "spawn", "höhle", "hoehle", "finden", "vorkommen")) ) add("Erz in der Welt", "worldgen/placed_feature + BiomeModifications (Baustein Erz)", p => p.files.some(f => /worldgen\/placed_feature\//.test(f.path)) && /BiomeModifications/.test(java(p)));
+    if (has("rezept", "craft", "herstell")) add("Rezept", "ein Rezept-JSON unter data/<modid>/recipe(s)/", p => p.files.some(f => /\/data\/[^/]+\/recipes?\//.test(f.path)));
+  }
+  if (mode === "datapack") {
+    const fn = p => filesText(p, /\.mcfunction$/);
+    if (has("zähl", "zaehl", "punkte", "score", "timer", "spielzeit", "statistik", "kills", "tode")) add("Zähler", "scoreboard objectives add ... in load.mcfunction (Baustein Zähler)", p => /scoreboard\s+objectives\s+add/.test(fn(p)));
+    if (has("seitenleiste", "sidebar", "anzeige", "anzeigen")) add("Anzeige in der Seitenleiste", "scoreboard objectives setdisplay sidebar ...", p => /setdisplay\s+sidebar/.test(fn(p)));
+    if (has("kit", "bekommt", "bekommen", "geben", "give", "belohn", "starter")) add("Items geben", "give-Befehl in einer Funktion", p => /(^|\s)give\s/m.test(fn(p)));
+    if (has("effekt", "speed", "schnell", "sprung", "unsichtbar", "stärke", "staerke", "regeneration")) add("Effekte", "effect give ... in einer Funktion", p => /effect\s+give/.test(fn(p)));
+    if (has("nachricht", "begrüß", "begrues", "willkommen", "chat", "sagt")) add("Chat-Nachricht", "tellraw @a ... in einer Funktion", p => /tellraw|(^|\s)say\s|title\s/m.test(fn(p)));
+    if (has("rezept", "craft")) add("Rezept", "Rezept-JSON unter data/<ns>/recipe(s)/", p => p.files.some(f => /^data\/[^/]+\/recipes?\//.test(f.path)));
+    if (has("wenn", "sobald", "isst", "benutzt", "tötet", "toetet", "stirbt")) add("Auslöser (wenn ... passiert)", "Advancement mit Trigger und rewards.function oder ein passender Selektor", p => p.files.some(f => /^data\/[^/]+\/advancements?\//.test(f.path)) || /scores=|deathCount|minecraft\.(used|custom|killed)/.test(fn(p) + filesText(p, /\.mcfunction$/)));
+    for (const [w, id] of [["zombie", "zombie"], ["skelett", "skeleton"], ["creeper", "creeper"], ["spinne", "spider"], ["enderman", "enderman"], ["kuh", "cow"], ["schwein", "pig"], ["schaf", "sheep"]]) {
+      if (d.includes(w)) add(`Mob: ${w}`, `type=minecraft:${id} in einem Befehl benutzen`, p => new RegExp(`type=(minecraft:)?${id}\\b`).test(fn(p)));
+    }
+  }
+  return out;
+}
+/* Mod: jedes registrierte Item/Block braucht Modell, Textur und Namen */
+function modConsistency(p) {
+  const out = [], paths = new Set(p.files.map(f => f.path));
+  const fmj = p.files.find(f => f.path.endsWith("fabric.mod.json"));
+  let id = null; try { id = JSON.parse(fmj.content).id; } catch {}
+  if (!id) return out;
+  const lang = {}; for (const f of p.files) if (/\/lang\/(de_de|en_us)\.json$/.test(f.path)) { try { Object.assign(lang, JSON.parse(f.content)); } catch {} }
+  const java = filesText(p, /\.java$/);
+  const names = new Set([...java.matchAll(/register\w*\s*\(\s*"([a-z0-9_]+)"/g)].map(m => m[1]));
+  const blocks = new Set([...java.matchAll(/(?:BLOCK|Block)\w*\s*=\s*register\w*\s*\(\s*"([a-z0-9_]+)"/g)].map(m => m[1]));
+  for (const n of names) {
+    const base = `src/main/resources/assets/${id}`;
+    if (!paths.has(`${base}/models/item/${n}.json`)) out.push(`Für "${n}" fehlt das Item-Modell ${base}/models/item/${n}.json`);
+    if (!lang[`item.${id}.${n}`] && !lang[`block.${id}.${n}`]) out.push(`Für "${n}" fehlt der Name in lang/de_de.json ("item.${id}.${n}" oder "block.${id}.${n}")`);
+    if (blocks.has(n) && !paths.has(`${base}/blockstates/${n}.json`)) out.push(`Für den Block "${n}" fehlt ${base}/blockstates/${n}.json`);
+  }
+  return out;
 }
 
 /* ---------- Prüfung ---------- */
@@ -778,6 +845,12 @@ function check(p, mode, version) {
     const fns = p.files.filter(f => f.path.endsWith(".mcfunction")).length;
     if (fns) res.push({ level: "ok", text: `${fns} Funktion${fns > 1 ? "en" : ""}` });
   }
+  // Auftrags-Prüfung: ist wirklich drin, was verlangt wurde?
+  if (p.request) for (const r of requirementsFor(mode, p.request)) {
+    const okR = r.test(p);
+    res.push({ level: okR ? "ok" : "err", text: okR ? `Auftrag erfüllt: ${r.label}` : `Auftrag NICHT erfüllt: ${r.label} – ${r.hint}` });
+  }
+  if (mode === "mod") for (const msg of modConsistency(p)) res.push({ level: "err", text: msg });
   if (!res.some(r => r.level !== "ok")) res.unshift({ level: "ok", text: "Keine Probleme gefunden" });
   return res;
 }
@@ -1529,9 +1602,10 @@ function pickKnowledge(mode, version, text, budget) {
    3D-Vorschau nutzt.
    ===================================================================== */
 const BRAINS = {
-  klein: { id: "Qwen3.5-2B-q4f16_1-MLC", alt: "Qwen3.5-2B-q4f32_1-MLC", name: "Klein" },
-  mittel: { id: "Qwen3.5-4B-q4f16_1-MLC", alt: "Qwen3.5-4B-q4f32_1-MLC", name: "Mittel" },
-  gross: { id: "Qwen3.5-9B-q4f16_1-MLC", alt: "Qwen3.5-9B-q4f32_1-MLC", name: "Gross" }
+  // Qwen2.5-Coder: aufs Programmieren trainiert und mit klassischem Aufbau, der in WebGPU schnell läuft
+  klein: { id: "Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-1.5B-Instruct-q4f32_1-MLC", name: "Klein" },
+  mittel: { id: "Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-3B-Instruct-q4f32_1-MLC", name: "Mittel" },
+  gross: { id: "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-7B-Instruct-q4f32_1-MLC", name: "Gross" }
 };
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.86/+esm";
 const Brain = (() => {
@@ -1601,7 +1675,18 @@ const Brain = (() => {
     if (signal && signal.aborted) throw { code: "cancelled", text: clean(text) };
     return { text: clean(text), truncated: finish === "length" };
   }
-  return { generate, support, load, context: () => ctx, loaded: () => loadedKey };
+  /* Geschwindigkeitstest: wie viele Wort-Stücke (Tokens) pro Sekunde schafft dieser Computer? */
+  async function speedTest(key, onProgress) {
+    const eng = await load(key, onProgress);
+    const t = performance.now();
+    await eng.chat.completions.create({ messages: [{ role: "user", content: "Erkläre in 5 Sätzen, was ein Minecraft-Shader ist." }], max_tokens: 96, temperature: 0.2, extra_body: { enable_thinking: false } });
+    const secs = (performance.now() - t) / 1000;
+    let stats = ""; try { stats = await eng.runtimeStatsText(); } catch {}
+    const pre = parseFloat((stats.match(/prefill:\s*([\d.]+)/) || [])[1]) || 0;
+    const dec = parseFloat((stats.match(/decoding:\s*([\d.]+)/) || [])[1]) || 0;
+    return { prefill: pre, decode: dec, secs };
+  }
+  return { generate, support, load, speedTest, context: () => ctx, loaded: () => loadedKey };
 })();
 
 /* ---------- Beispiele, damit auch kleine Modelle das Format treffen ---------- */
@@ -2890,6 +2975,27 @@ if (window.claude && window.claude.use) {
 }
 try { const b = store.get("brain"); if (b && BRAINS[b]) $("brain").value = b; } catch {}
 $("brain").addEventListener("change", e => store.set("brain", e.target.value));
+async function runSpeedTest() {
+  if (state.busy) return;
+  const out = $("speed-out"), key = $("brain").value, btn = $("speed");
+  btn.disabled = true; out.textContent = "Teste …";
+  try {
+    const r = await Brain.speedTest(key, p => { out.textContent = progressText(p); });
+    $("loadbar").hidden = true;
+    // Ein Shader hat etwa 2500 Wort-Stücke Ausgabe und 4000 Eingabe (Gründlich: mehrfach)
+    const mins = r.decode > 0 ? Math.max(1, Math.round((2500 / r.decode + 12000 / Math.max(r.prefill, 1)) / 60)) : null;
+    const verdict = r.decode >= 8 ? "Gut!" : r.decode >= 3 ? "Geht, aber langsam." : "Zu langsam für dieses Gehirn – nimm ein kleineres.";
+    out.textContent = `${BRAINS[key].name}: schreibt ${r.decode.toFixed(1)} Wort-Stücke/s, liest ${Math.round(r.prefill)}/s. Ein Projekt dauert etwa ${mins ?? "?"} Min. ${verdict}`;
+    document.title = `Speed ${key}: ${r.decode.toFixed(1)}/${Math.round(r.prefill)}`;
+    store.set("speed-" + key, JSON.stringify(r));
+  } catch (e) {
+    $("loadbar").hidden = true;
+    out.textContent = (e && e.message) || "Test fehlgeschlagen.";
+    document.title = "Speed Fehler";
+  } finally { btn.disabled = false; }
+}
+$("speed").onclick = runSpeedTest;
+{ const m = location.hash.match(/^#speedtest(?:-(klein|mittel|gross))?$/); if (m) { if (m[1]) $("brain").value = m[1]; setTimeout(runSpeedTest, 500); } }
 Brain.support().then(s => { if (!s.ok) { showNoAI(s.why + " Das Beispiel, die 3D-Vorschau und der Download gehen trotzdem."); $("go").disabled = true; } });
 })();
 </script>
