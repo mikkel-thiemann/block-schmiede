@@ -654,10 +654,13 @@ function fixShaderFile(f) {
   // "texture" als Textur der Blöcke (alte Schreibweise texture2D(texture, ...))
   if (!modern && /texture2D\s*\(\s*texture\s*,/.test(body) && !declared("texture")) add.push("uniform sampler2D texture;");
   if (isV) for (const [name, type] of Object.entries(SHADER_ATTRS)) if (used(name) && !declared(name)) add.push(`${modern ? "in" : "attribute"} ${type} ${name};`);
-  if (!add.length) return [];
+  if (!add.length) {
+    if (!/^\s*#version/m.test(src)) { f.content = "#version 120\n" + src; return ["#version"]; }
+    return [];
+  }
   const block = "// Von der Werkstatt ergänzt:\n" + add.join("\n") + "\n";
   const m = src.match(/^[ \t]*#version[^\n]*\n(?:[ \t]*#extension[^\n]*\n)*/m);
-  f.content = m ? src.slice(0, m.index + m[0].length) + block + src.slice(m.index + m[0].length) : block + src;
+  f.content = m ? src.slice(0, m.index + m[0].length) + block + src.slice(m.index + m[0].length) : "#version 120\n" + block + src;
   return add.map(a => a.replace(/;$/, "").split(" ").pop());
 }
 function autoFixShaders(p) {
@@ -3114,7 +3117,7 @@ void main() { gl_FragColor = vec4(texture2D(colortex0, texcoord).rgb, 1.0); }` }
     try {
       pv.pack = compilePack(proj, version);
       const own = pv.pack.user.length;
-      sub.textContent = own ? `Echter Shader-Code (${pv.pack.user.join(", ")}) auf einer Mini-Welt. Ziehen = drehen, Mausrad = zoomen.` : "Dieses Pack hat keine Shader-Programme – du siehst die normale Grafik.";
+      sub.textContent = own ? `Echter Shader-Code (${[...new Set(pv.pack.user)].join(", ")}) auf einer Mini-Welt. Ziehen = drehen, Mausrad = zoomen.` : "Dieses Pack hat keine Shader-Programme – du siehst die normale Grafik.";
       pv.active = true; pv.lastNow = 0;
       requestAnimationFrame(() => { makeThumbs().then(schedule); });
     } catch (e) {
