@@ -11,10 +11,10 @@
 # Benutzung: Doppelklick auf ki-einrichten.bat
 #            Grosses Gehirn dazu: ki-einrichten.bat gross
 
-param([ValidateSet('klein', 'mittel', 'gross')][string]$Gehirn = 'mittel')
+param([ValidateSet('klein', 'mittel', 'gross', 'riesig')][string]$Gehirn = 'mittel')
 
 $ErrorActionPreference = 'Stop'
-$modelle = @{ klein = 'qwen2.5-coder:1.5b'; mittel = 'qwen2.5-coder:3b'; gross = 'qwen2.5-coder:7b' }
+$modelle = @{ klein = 'qwen2.5-coder:1.5b'; mittel = 'qwen2.5-coder:3b'; gross = 'qwen2.5-coder:7b'; riesig = 'qwen2.5-coder:14b' }
 $seiten = @('https://mikkel-thiemann.github.io', 'https://claude.ai', 'https://*.claudeusercontent.com', 'http://localhost', 'http://127.0.0.1')
 
 function Schreib([string]$t, [string]$f = 'Gray') { Write-Host $t -ForegroundColor $f }
@@ -56,6 +56,12 @@ if ($neu -ne $alt) {
 }
 $env:OLLAMA_ORIGINS = $neu
 
+# Grafikkarte benutzen (auch eingebaute Intel/AMD-Grafik ueber Vulkan): liest viel schneller als der Prozessor
+[Environment]::SetEnvironmentVariable('OLLAMA_VULKAN', '1', 'User')
+[Environment]::SetEnvironmentVariable('OLLAMA_IGPU_ENABLE', '1', 'User')
+$env:OLLAMA_VULKAN = '1'; $env:OLLAMA_IGPU_ENABLE = '1'
+Schreib 'Ollama darf die Grafikkarte benutzen.' 'Green'
+
 # 3. Ollama neu starten, damit es die Erlaubnis kennt
 Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
@@ -75,6 +81,6 @@ Schreib "Lade das KI-Gehirn '$Gehirn' ($modell) herunter. Das passiert nur einma
 if ($LASTEXITCODE -ne 0) { Schreib 'Das Herunterladen hat nicht geklappt.' 'Red'; return }
 
 Schreib ''
-Schreib 'Fertig! Oeffne die Block-Schmiede und druecke Strg+F5:' 'Green'
-Schreib '  https://mikkel-thiemann.github.io/block-schmiede/'
-Schreib 'Dort steht dann "KI-Motor: Ollama auf deinem PC". Fragt Chrome, ob die Seite auf Geraete im Netzwerk zugreifen darf, klicke auf Zulassen.'
+Schreib 'Fertig! Starte jetzt "Block-Schmiede.bat" (Doppelklick).' 'Green'
+Schreib 'Die Seite oeffnet sich dann auf http://localhost:8790 und findet Ollama automatisch.'
+Schreib '(Auf der GitHub-Seite muesstest du Chrome erst den Zugriff auf das lokale Netzwerk erlauben.)'

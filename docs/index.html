@@ -224,7 +224,8 @@ textarea.small { min-height: 84px; font-size: 14px; }
           <select id="brain">
             <option value="klein">Klein · schnell (ca. 1 GB)</option>
             <option value="mittel" selected>Mittel (ca. 2 GB)</option>
-            <option value="gross">Gross · für starke Grafikkarten (ca. 4,5 GB)</option>
+            <option value="gross">Gross (ca. 4,5 GB)</option>
+            <option value="riesig">Riesig · schlauste, nur mit Ollama (ca. 9 GB)</option>
           </select>
         </div>
       </div>
@@ -238,6 +239,7 @@ textarea.small { min-height: 84px; font-size: 14px; }
         <div class="chips" id="chips"></div>
       </div>
 
+      <label class="pv-check" for="kit"><input type="checkbox" id="kit" checked> Shader-Baukasten: KI entwirft, Werkstatt baut (schnell und sicher)</label>
       <label class="pv-check" for="deep"><input type="checkbox" id="deep" checked> Gründlich: erst planen, dann jede Datei einzeln schreiben</label>
       <label class="pv-check" for="autofix"><input type="checkbox" id="autofix" checked> Fehler selbst reparieren (prüft und testet, bis zu 3 Runden)</label>
       <p class="hint" id="engine-info">KI-Motor wird gesucht …</p>
@@ -450,6 +452,8 @@ Fachregeln:
 - Einstellungen: #define NAME wert // [w1 w2 w3] am Dateianfang. Lege shaders/shaders.properties mit screen=... und sliders=... an sowie shaders/lang/en_us.lang und shaders/lang/de_de.lang (option.NAME=Anzeigename).
 - Wenn du mc_Entity brauchst (Wasser, Blätter, Pflanzen erkennen), lege shaders/block.properties an, z.B. block.10001=minecraft:water und block.10002=minecraft:oak_leaves minecraft:birch_leaves, und prüfe im Shader auf diese Zahlen (mc_Entity.x == 10001.0). Ohne block.properties ist mc_Entity.x überall -1.
 - Schreibe sauberes GLSL, das auch strenge Compiler akzeptieren (die Werkstatt testet den Shader live in einer WebGL-Vorschau).
+- Uniforms (z.B. gbufferModelView, frameTimeCounter, colortex0, depthtex0, fogColor) und Attribute (mc_Entity) musst du NICHT anmelden: Die Werkstatt ergänzt alle fehlenden Anmeldungen automatisch. Schreibe direkt den Code. Niemals lange Listen von uniform-Zeilen.
+- Die Effekte müssen DEUTLICH sichtbar sein: kräftige Farben, spürbarer Nebel, sichtbare Wellen. Die Werkstatt vergleicht das Bild mit und ohne Shader und lehnt Shader ab, die fast nichts verändern.
 - Anleitung: Iris (mit Fabric) oder OptiFine installieren, ZIP unverändert in .minecraft/shaderpacks legen, im Spiel unter Videoeinstellungen > Shaderpacks auswählen.`,
 
   mod: (v) => {
@@ -644,6 +648,11 @@ const SHADER_DECLS = (() => {
 })();
 const SHADER_ATTRS = { mc_Entity: "vec4", mc_midTexCoord: "vec2", at_tangent: "vec4" };
 function fixShaderFile(f) {
+  // Aufräumen: angemeldete, aber nie benutzte Uniforms entfernen (kleine KIs schreiben oft lange Listen)
+  const orig = f.content;
+  const cleaned = orig.replace(/^[ \t]*uniform\s+\w+\s+(\w+)\s*;[^\n]*\n/gm, (m, name) => (orig.match(new RegExp(`\\b${name}\\b`, "g")) || []).length > 1 ? m : "");
+  const removed = orig.length !== cleaned.length;
+  f.content = cleaned;
   const isV = f.path.endsWith(".vsh"), src = f.content;
   const vm = src.match(/#version\s+(\d+)/), modern = vm && +vm[1] >= 130;
   const body = src.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
@@ -656,7 +665,7 @@ function fixShaderFile(f) {
   if (isV) for (const [name, type] of Object.entries(SHADER_ATTRS)) if (used(name) && !declared(name)) add.push(`${modern ? "in" : "attribute"} ${type} ${name};`);
   if (!add.length) {
     if (!/^\s*#version/m.test(src)) { f.content = "#version 120\n" + src; return ["#version"]; }
-    return [];
+    return removed ? ["unbenutzte Uniforms entfernt"] : [];
   }
   const block = "// Von der Werkstatt ergänzt:\n" + add.join("\n") + "\n";
   const m = src.match(/^[ \t]*#version[^\n]*\n(?:[ \t]*#extension[^\n]*\n)*/m);
@@ -877,6 +886,8 @@ function check(p, mode, version) {
           if (!MC_COMMANDS.has(cmd)) bad.add(cmd);
         }
         if (bad.size) res.push({ level: "err", text: `${f.path}: unbekannte Befehle: ${[...bad].slice(0, 5).join(", ")}` });
+        const cmds = f.content.split("\n").filter(l => l.trim() && !l.trim().startsWith("#")).length;
+        if (!cmds) res.push({ level: "err", text: `${f.path} enthält keinen einzigen Befehl und macht deshalb nichts` });
       }
       const tagRef = f.path.match(/^data\/minecraft\/tags\/functions?\/(load|tick)\.json$/);
       if (tagRef) {
@@ -891,6 +902,11 @@ function check(p, mode, version) {
     }
     const fns = p.files.filter(f => f.path.endsWith(".mcfunction")).length;
     if (fns) res.push({ level: "ok", text: `${fns} Funktion${fns > 1 ? "en" : ""}` });
+  }
+  if (mode === "shader" && p.effect) {
+    const e = p.effect;
+    if (e.changed < 15 && e.mean < 6) res.push({ level: "err", text: `Der Shader verändert das Bild kaum (nur ${e.changed} % der Pixel sichtbar anders). Die Effekte müssen deutlich stärker werden.` });
+    else res.push({ level: "ok", text: `Sichtbare Wirkung gemessen: ${e.changed} % der Pixel sind deutlich anders als ohne Shader` });
   }
   if (p.autoFixes && p.autoFixes.length) res.push({ level: "ok", text: `Shader-Doktor hat fehlende Anmeldungen ergänzt: ${p.autoFixes.join("; ")}` });
   // Auftrags-Prüfung: ist wirklich drin, was verlangt wurde?
@@ -1676,7 +1692,9 @@ const BRAINS = {
   // Qwen2.5-Coder: aufs Programmieren trainiert und mit klassischem Aufbau, der in WebGPU schnell läuft
   klein: { id: "Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-1.5B-Instruct-q4f32_1-MLC", name: "Klein" },
   mittel: { id: "Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-3B-Instruct-q4f32_1-MLC", name: "Mittel" },
-  gross: { id: "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-7B-Instruct-q4f32_1-MLC", name: "Gross" }
+  gross: { id: "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-7B-Instruct-q4f32_1-MLC", name: "Gross" },
+  // Riesig gibt es nur mit Ollama; im Browser wird stattdessen Gross benutzt
+  riesig: { id: "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC", alt: "Qwen2.5-Coder-7B-Instruct-q4f32_1-MLC", name: "Riesig" }
 };
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.86/+esm";
 const WebBrain = (() => {
@@ -1762,7 +1780,7 @@ const WebBrain = (() => {
 
 /* ---------- Ollama: die KI läuft als Programm direkt auf dem PC (viel schneller als im Browser) ---------- */
 const OLLAMA_URL = "http://localhost:11434";
-const OLLAMA_MODELS = { klein: "qwen2.5-coder:1.5b", mittel: "qwen2.5-coder:3b", gross: "qwen2.5-coder:7b" };
+const OLLAMA_MODELS = { klein: "qwen2.5-coder:1.5b", mittel: "qwen2.5-coder:3b", gross: "qwen2.5-coder:7b", riesig: "qwen2.5-coder:14b" };
 const OllamaBrain = (() => {
   const CTX = 16384;
   async function available(wait = 2500) {
@@ -1835,6 +1853,36 @@ const OllamaBrain = (() => {
   return { available, load, generate, speedTest, context: () => CTX };
 })();
 
+/* Erkennt, wenn die KI in einer Schleife hängt: viele fast gleiche Zeilen hintereinander */
+const loopShape = l => l.trim().replace(/\d+/g, "#");
+function detectLoop(text) {
+  // Getarnte Schleife: sehr viele uniform-Zeilen in der gerade geschriebenen Datei
+  const block = text.slice(Math.max(text.lastIndexOf("@@DATEI:"), text.lastIndexOf("@@BILD:"), 0));
+  if ((block.match(/^\s*uniform\s/gm) || []).length > 30) return "PREFIX:uniform ";
+  const raw = text.split("\n").slice(-30).map(l => l.trim()).filter(l => l.length > 12);
+  // Getarnte Schleife: viele verschiedene Zeilen mit demselben langen Anfang (z.B. "uniform int heldBlockAnimation…")
+  if (raw.length >= 12) {
+    const pre = {};
+    for (const l of raw) { const p = l.slice(0, 24); pre[p] = (pre[p] || 0) + 1; }
+    for (const [p, n] of Object.entries(pre)) if (n >= 12 && p.length >= 20 && /[a-z]/i.test(p) && !/^[.\w#]{20,}$/.test(p)) return "PREFIX:" + p;
+  }
+  const lines = text.split("\n").slice(-40).map(loopShape).filter(s => s.length > 6);
+  if (lines.length < 14) return null;
+  const count = {};
+  for (const s of lines) count[s] = (count[s] || 0) + 1;
+  // Klammer-Zeilen und Pixelkunst-Zeilen (z.B. "................") sind keine Schleife
+  for (const [s, n] of Object.entries(count)) if (n >= 14 && !/^[{}()\[\];,]*$/.test(s) && !/^[.\w#]{8,64}$/.test(s)) return s;
+  return null;
+}
+function cutLoop(text, shape) {
+  let seen = 0;
+  if (shape.startsWith("PREFIX:")) {
+    const p = shape.slice(7);
+    return text.split("\n").filter(l => !l.trim().startsWith(p) || ++seen <= 2).join("\n");
+  }
+  return text.split("\n").filter(l => loopShape(l) !== shape || ++seen <= 2).join("\n");
+}
+
 /* Welcher Motor? Ollama, wenn es läuft (schnell), sonst die Browser-KI */
 const Brain = (() => {
   let useOllama = null;
@@ -1859,7 +1907,23 @@ const Brain = (() => {
     engine: () => useOllama ? "ollama" : "browser",
     async support() { if (await pick()) return { ok: true }; return WebBrain.support(); },
     async load(key, onProgress) { await ensure(); return B().load(key, onProgress); },
-    async generate(key, messages, opts) { await ensure(); return B().generate(key, messages, opts); },
+    async generate(key, messages, opts) {
+      await ensure();
+      // Schleifen-Wächter: schreibt die KI immer wieder dieselbe Zeile (z.B. name66, name67 …), sofort abbrechen
+      const ctl = new AbortController(), outer = opts.signal;
+      if (outer) { if (outer.aborted) ctl.abort(); else outer.addEventListener("abort", () => ctl.abort(), { once: true }); }
+      let looped = null, lastText = "";
+      const onText = u => {
+        lastText = u.text;
+        if (!looped) { looped = detectLoop(u.text); if (looped) ctl.abort(); }
+        if (opts.onText) opts.onText(looped ? { text: cutLoop(u.text, looped) } : u);
+      };
+      try { return await B().generate(key, messages, { ...opts, signal: ctl.signal, onText }); }
+      catch (e) {
+        if (looped && !(outer && outer.aborted)) { console.debug("[Block-Schmiede] Schleife gestoppt:", looped); return { text: cutLoop(lastText, looped), truncated: true, looped }; }
+        throw e;
+      }
+    },
     async speedTest(key, onProgress) { await ensure(); return B().speedTest(key, onProgress); },
     context: () => B().context(),
     loaded: () => useOllama ? "ollama" : WebBrain.loaded()
@@ -2056,7 +2120,7 @@ function progressText(r) {
   const bar = $("loadbar"); bar.hidden = false; bar.firstElementChild.style.width = pct + "%";
   return /Loading model from cache|Loading GPU shader|Finish loading/i.test(r.text || "") ? `KI-Gehirn wird gestartet … ${pct} %` : `KI-Gehirn wird heruntergeladen (nur beim ersten Mal) … ${pct} %`;
 }
-async function run(messages, label, { partialOf = null, round = 0, request = "" } = {}) {
+async function run(messages, label, { partialOf = null, round = 0, request = "", onlyPaths = null } = {}) {
   if (state.busy) return;
   state.busy = true; state.followLast = true;
   state.ctl = new AbortController();
@@ -2069,6 +2133,8 @@ async function run(messages, label, { partialOf = null, round = 0, request = "" 
   const show = text => {
     const upd = parse(text);
     if (!partialOf) upd.request = request;
+    // Bei einer Reparatur nur die kaputten Dateien übernehmen, den Rest nicht anfassen
+    if (partialOf && onlyPaths && onlyPaths.length) upd.files = upd.files.filter(f => onlyPaths.includes(f.path) || !partialOf.files.some(o => o.path === f.path));
     state.project = partialOf ? mergeProject(partialOf, upd) : upd;
     const f = upd.files[upd.files.length - 1];
     setStatus("work", label + " " + (f && !f.closed ? `Schreibt ${f.path} …` : upd.guide.length ? "Schreibt die Anleitung …" : upd.files.length ? `${upd.files.length} Dateien fertig, weiter geht's …` : "Denkt nach …"));
@@ -2114,9 +2180,19 @@ const REPAIR_ROUNDS = 3;
 async function selfRepair(round) {
   if (!$("autofix").checked) return;
   const p = state.project;
+  let compileErr = null;
+  if (state.projMode === "shader") {
+    autoFixShaders(p);
+    compileErr = Preview.testCompile(p, state.projVersion);
+    if (!compileErr) { setStatus("work", "Messe, wie stark der Shader das Bild verändert …"); p.effect = Preview.measureEffect(p, state.projVersion); renderProject(false); }
+  }
   const problems = check(p, state.projMode, state.projVersion).filter(r => r.level === "err").map(r => r.text);
-  if (state.projMode === "shader") { const err = Preview.testCompile(p, state.projVersion); if (err) problems.push(err); }
-  if (!problems.length) { if (round > 0) setStatus("ok", `Repariert! Nach ${round} Runde${round > 1 ? "n" : ""} keine Fehler mehr.`); return; }
+  if (compileErr) problems.push(compileErr);
+  if (!problems.length) {
+    const eff = p.effect ? ` ${p.effect.changed} % des Bildes sichtbar verändert.` : "";
+    setStatus("ok", round > 0 ? `Repariert! Nach ${round} Runde${round > 1 ? "n" : ""} keine Fehler mehr.${eff}` : `Fertig und geprüft: keine Fehler.${eff}`);
+    return;
+  }
   if (round >= REPAIR_ROUNDS) { setStatus("err", `Nach ${REPAIR_ROUNDS} Reparaturrunden sind noch Fehler da. Nutze den Fehler-Doktor oder das grosse Gehirn.`); return; }
   const focus = p.files.filter(f => problems.some(t => t.includes(f.path) || t.includes(f.path.split("/").pop().replace(/\.(vsh|fsh|java)$/, "")))).map(f => f.path);
   const task = `DIE AUTOMATISCHE PRÜFUNG HAT FEHLER GEFUNDEN:\n- ${problems.join("\n- ").slice(0, 4000)}\n\nRepariere genau diese Fehler. Fehlt eine Datei oder Klasse, lege sie an.`;
@@ -2129,10 +2205,11 @@ async function runChange(task, label, focus, round) {
   const know = pickKnowledge(state.projMode, state.projVersion, task + " " + p.name + " " + p.info, Math.round(knowledgeBudget() / 2));
   const messages = [
     { role: "system", content: systemPrompt(state.projMode, state.projVersion, know) },
-    { role: "user", content: `AKTUELLES PROJEKT:\n${serializeBudget(p, budgetChars(), focus)}\n\n${task}\n\nGib NUR die Dateien aus, die du änderst oder neu anlegst, jede KOMPLETT. Beginne mit @@PROJEKT und @@INFO (ein Satz, was du geändert hast) und ende mit @@FERTIG.` }
+    { role: "user", content: `AKTUELLES PROJEKT:\n${serializeBudget(p, budgetChars(), focus)}\n\n${task}\n\n${focus.length && round > 0 ? `Schreibe NUR diese Dateien neu: ${focus.join(", ")}. Lass alle anderen Dateien weg.` : "Gib NUR die Dateien aus, die du änderst oder neu anlegst."} Jede Datei KOMPLETT. Beginne mit @@PROJEKT und @@INFO (ein Satz, was du geändert hast) und ende mit @@FERTIG.` }
   ];
   state.mode = state.projMode; state.version = state.projVersion;
-  await run(messages, label, { partialOf: p, round });
+  // Selbstreparatur: nur die kaputten Dateien übernehmen (fehlende neue Dateien sind erlaubt)
+  await run(messages, label, { partialOf: p, round, onlyPaths: round > 0 && focus.length ? focus : null });
 }
 
 /* Plan aus der KI-Antwort lesen (tolerant) */
@@ -2180,6 +2257,59 @@ function shaderPlan(desc) {
     "Im Spiel: Optionen > Grafik > Shaderpakete, den Shader auswählen und auf Fertig klicken."
   ], files };
 }
+/* Dateien, die immer gleich aussehen oder sich aus den anderen ergeben: schreibt die Werkstatt selbst */
+function isAutoShaderFile(path) {
+  return /^shaders\/(composite\d*|deferred\d*|final)\.vsh$/.test(path) || /^shaders\/(block|shaders)\.properties$/.test(path) || /^shaders\/lang\/[a-z_]+\.lang$/.test(path);
+}
+const OPTION_NAMES = {
+  SATURATION: ["Sättigung", "Saturation"], CONTRAST: ["Kontrast", "Contrast"], BRIGHTNESS: ["Helligkeit", "Brightness"], EXPOSURE: ["Belichtung", "Exposure"],
+  BLOOM: ["Leuchten", "Bloom"], BLOOM_STRENGTH: ["Leuchtstärke", "Bloom strength"], WARMTH: ["Wärme", "Warmth"], VIGNETTE: ["Vignette", "Vignette"],
+  FOG_DENSITY: ["Nebeldichte", "Fog density"], FOG_STRENGTH: ["Nebelstärke", "Fog strength"], FOG: ["Nebel", "Fog"],
+  WAVE_HEIGHT: ["Wellenhöhe", "Wave height"], WAVE_SPEED: ["Wellentempo", "Wave speed"], WAVE_STRENGTH: ["Wellenstärke", "Wave strength"],
+  WIND_STRENGTH: ["Windstärke", "Wind strength"], WIND_SPEED: ["Windtempo", "Wind speed"], WATER_COLOR: ["Wasserfarbe", "Water color"],
+  SHADOW_STRENGTH: ["Schattenstärke", "Shadow strength"], OUTLINE: ["Umrisse", "Outline"], OUTLINE_STRENGTH: ["Umriss-Stärke", "Outline strength"]
+};
+function shaderOptions(p) {
+  const seen = new Map();
+  for (const f of p.files) if (f.type === "text" && /\.(fsh|vsh|glsl)$/.test(f.path))
+    for (const m of f.content.matchAll(/^[ \t]*#define\s+([A-Z][A-Z0-9_]*)\s+(-?[\d.]+)\s*\/\/\s*\[([^\]]*)\]/gm)) if (!seen.has(m[1])) seen.set(m[1], m[2]);
+  return [...seen.keys()];
+}
+function optionLabel(name, lang) {
+  const n = OPTION_NAMES[name];
+  if (n) return n[lang === "de" ? 0 : 1];
+  const s = name.toLowerCase().replace(/_/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function autoShaderFile(path, p, desc) {
+  if (/\.vsh$/.test(path)) return "#version 120\n// Vollbild-Durchgang: gibt die Bildschirm-Koordinaten weiter\nvarying vec2 texcoord;\n\nvoid main() {\n    gl_Position = ftransform();\n    texcoord = gl_MultiTexCoord0.xy;\n}\n";
+  if (path === "shaders/block.properties") {
+    const d = desc.toLowerCase(), lines = ["# Block-IDs für mc_Entity (von der Werkstatt)"];
+    if (/wasser|water|welle|meer|glitzer|ozean|fluss/.test(d)) lines.push("block.10001=minecraft:water minecraft:flowing_water");
+    if (/wind|weh|blätter|blaetter|wiegen|pflanze/.test(d)) {
+      lines.push("block.10002=minecraft:oak_leaves minecraft:birch_leaves minecraft:spruce_leaves minecraft:jungle_leaves minecraft:acacia_leaves minecraft:dark_oak_leaves minecraft:mangrove_leaves minecraft:cherry_leaves minecraft:azalea_leaves");
+      lines.push("block.10003=minecraft:short_grass minecraft:grass minecraft:tall_grass minecraft:fern minecraft:large_fern minecraft:dandelion minecraft:poppy minecraft:wheat");
+    }
+    return lines.join("\n") + "\n";
+  }
+  const opts = shaderOptions(p);
+  if (path === "shaders/shaders.properties") return opts.length ? `# Einstellungen im Spiel (von der Werkstatt)\nscreen=${opts.join(" ")}\nsliders=${opts.join(" ")}\n` : "# Dieser Shader hat keine Einstellungen\n";
+  const lang = /de_de/.test(path) ? "de" : "en";
+  return opts.map(o => `option.${o}=${optionLabel(o, lang)}`).join("\n") + "\n";
+}
+/* Projekt immer in derselben Reihenfolge zeigen, damit der Anfang gleich bleibt */
+function serializeInOrder(p, budget) {
+  let s = "", used = 0;
+  const skipped = [];
+  for (const f of p.files) {
+    if (!f.content) continue;
+    const block = `${f.type === "image" ? "@@BILD" : "@@DATEI"}: ${f.path}\n${f.content.replace(/\n$/, "")}\n@@ENDE\n`;
+    if (used + block.length > budget) { skipped.push(f.path); continue; }
+    s += block; used += block.length;
+  }
+  if (skipped.length) s += `(Auch vorhanden: ${skipped.join(", ")})\n`;
+  return s;
+}
 const SCAFFOLD = /^(build\.gradle|settings\.gradle|gradle\.properties|gradle\/wrapper\/gradle-wrapper\.properties|gradlew(\.bat)?)$/;
 function fileOrder(path) {
   // Wichtige Dateien zuerst, damit spätere Dateien darauf aufbauen
@@ -2194,7 +2324,7 @@ function fileOrder(path) {
 /* Gründlich: erst planen, dann jede Datei einzeln schreiben */
 async function deepBuild(desc) {
   if (state.busy) return;
-  const mode = state.mode, version = state.version, key = $("brain").value;
+  const mode = state.mode, version = state.version, key = $("brain").value, buildStart = Date.now();
   state.busy = true; state.followLast = true;
   state.ctl = new AbortController();
   const sig = state.ctl.signal;
@@ -2233,44 +2363,83 @@ async function deepBuild(desc) {
     Object.assign(state.project, { name: plan.name, info: plan.info, guide: plan.guide });
     const planText = plan.files.map(f => `- ${f.path}: ${f.what}`).join("\n");
 
-    // Schritt 2: jede Datei einzeln
-    for (let i = 0; i < plan.files.length; i++) {
-      const pf = plan.files[i], isImg = /\.png$/i.test(pf.path), dir = pf.path.split("/").slice(0, -1).join("/");
-      setStatus("work", `Schritt 2 von 3: Datei ${i + 1}/${plan.files.length}: ${pf.path}`);
-      const focus = state.project.files.filter(f => /\.java$|fabric\.mod\.json$|pack\.mcmeta$|block\.properties$|lang\//.test(f.path) || f.path.startsWith(dir + "/")).map(f => f.path);
-      const shown = state.project.files.length ? serializeBudget(state.project, Math.round(budgetChars() * 0.6), focus) : "(noch nichts)";
-      const tag = isImg ? "@@BILD" : "@@DATEI";
-      const slot = { path: pf.path, type: isImg ? "image" : "text", content: isImg ? "" : "", closed: false, pixels: { pal: {}, rows: [] } };
-      state.project.files.push(slot);
+    // Schritt 2: Dateien schreiben. Einfache Dateien macht die Werkstatt selbst,
+    // zusammengehörige (.vsh + .fsh) schreibt die KI in einem Durchgang.
+    const jobs = [], taken = new Set();
+    for (const pf of plan.files) {
+      if (taken.has(pf.path)) continue;
+      taken.add(pf.path);
+      if (mode === "shader" && isAutoShaderFile(pf.path)) { jobs.push({ auto: true, files: [pf] }); continue; }
+      const partner = mode === "shader" && /\.vsh$/.test(pf.path) ? plan.files.find(o => o.path === pf.path.replace(/\.vsh$/, ".fsh") && !isAutoShaderFile(o.path)) : null;
+      if (partner) { taken.add(partner.path); jobs.push({ files: [pf, partner] }); }
+      else jobs.push({ files: [pf] });
+    }
+    // Automatische Dateien, die von anderen abhängen (Einstellungen, Sprache), ganz ans Ende
+    jobs.sort((a, b) => (a.auto && /properties$|\.lang$/.test(a.files[0].path) && !/block\.properties$/.test(a.files[0].path) ? 1 : 0) - (b.auto && /properties$|\.lang$/.test(b.files[0].path) && !/block\.properties$/.test(b.files[0].path) ? 1 : 0));
+    const aiJobs = jobs.filter(j => !j.auto).length;
+    let aiDone = 0;
+    const t0 = Date.now();
+    for (const job of jobs) {
+      if (job.auto) {
+        for (const pf of job.files) {
+          const content = autoShaderFile(pf.path, state.project, desc);
+          const i = state.project.files.findIndex(f => f.path === pf.path);
+          const f = { path: pf.path, type: "text", content, closed: true, auto: true };
+          if (i >= 0) state.project.files[i] = f; else state.project.files.push(f);
+        }
+        renderProject(true);
+        continue;
+      }
+      aiDone++;
+      const names = job.files.map(f => f.path);
+      const left = aiDone > 1 ? Math.round((Date.now() - t0) / (aiDone - 1) * (aiJobs - aiDone + 1) / 60000) : null;
+      setStatus("work", `Schritt 2 von 3: KI-Durchgang ${aiDone}/${aiJobs}: ${names.map(n => n.split("/").pop()).join(" + ")}${left !== null ? ` · noch etwa ${Math.max(1, left)} Min.` : ""}`);
+      // Schon geschriebene Dateien immer in derselben Reihenfolge (nur hinten wächst etwas dazu),
+      // damit Ollama den Anfang der Eingabe wiederverwenden kann und nicht neu lesen muss
+      const shown = state.project.files.length ? serializeInOrder(state.project, Math.round(budgetChars() * 0.6)) : "(noch nichts)";
+      const slots = job.files.map(pf => {
+        const isImg = /\.png$/i.test(pf.path);
+        const s = { path: pf.path, type: isImg ? "image" : "text", content: "", closed: false, pixels: { pal: {}, rows: [] } };
+        state.project.files.push(s);
+        return s;
+      });
       renderProject(true);
-      const tpl = templateFor(mode, version, desc, pf.path);
+      const tpl = job.files.map(pf => templateFor(mode, version, desc, pf.path)).filter(Boolean).join("\n\n");
+      const extraKnow = tpl ? "" : pickKnowledge(mode, version, desc + " " + names.join(" "), Math.round(knowledgeBudget() / 3));
+      // Kurz schreiben spart Zeit: jedes Wort kostet bei grossen Gehirnen spürbar
+      const compact = "Schreibe KOMPAKT: keine Kommentare, keine Leerzeilen, keine Erklärungen, nur der nötige Code.";
+      const answerForm = job.files.map(pf => `${/\.png$/i.test(pf.path) ? "@@BILD" : "@@DATEI"}: ${pf.path}\n<kompletter Inhalt>\n@@ENDE`).join("\n");
       const res = await Brain.generate(key, [
-        { role: "system", content: tpl ? sysShort : sys },
-        { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\n${reqText}PROJEKTPLAN (alle Dateien):\n${planText}\n\nSCHON GESCHRIEBEN:\n${shown}\n\n${tpl ? `GEPRÜFTE VORLAGE für diese Datei (übernimm den Aufbau, passe Namen, Farben und Werte an den Auftrag an):\n${tpl}\n\n` : ""}Schreibe jetzt NUR die Datei "${pf.path}" (${pf.what || "siehe Plan"}). Sie muss zu den anderen Dateien passen (gleiche Namen, Pakete, IDs, varying-Variablen). Antworte nur so:\n${tag}: ${pf.path}\n<kompletter Inhalt>\n@@ENDE` }
+        { role: "system", content: sysShort },
+        { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\n${reqText}PROJEKTPLAN (alle Dateien):\n${planText}\n\nSCHON GESCHRIEBEN:\n${shown}\n\n${tpl ? `GEPRÜFTE VORLAGE (übernimm den Aufbau, passe Namen, Farben und Werte an den Auftrag an, mach die Wirkung deutlich sichtbar):\n${tpl}\n\n` : extraKnow ? extraKnow + "\n\n" : ""}Schreibe jetzt NUR ${job.files.length > 1 ? "diese Dateien" : "diese Datei"}: ${job.files.map(pf => `"${pf.path}" (${pf.what || "siehe Plan"})`).join(" und ")}. Sie ${job.files.length > 1 ? "müssen" : "muss"} zu den anderen Dateien passen (gleiche Namen, Pakete, IDs, varying-Variablen). ${compact} Antworte nur so:\n${answerForm}` }
       ], {
-        signal: sig, maxTokens: isImg ? 900 : 3500, onProgress,
+        signal: sig, maxTokens: 900 + 2200 * job.files.length, onProgress,
         onText: ({ text }) => {
-          const got = parse(text).files[0];
-          if (got) { slot.content = got.content; if (isImg) slot.pixels = got.pixels; }
-          else if (!isImg) slot.content = text;
+          for (const got of parse(text).files) {
+            const s = slots.find(x => x.path === got.path) || (job.files.length === 1 ? slots[0] : null);
+            if (s) { s.content = got.content; if (s.type === "image") s.pixels = got.pixels; }
+          }
           renderProject(true);
         }
       });
       const parsed = parse(res.text).files;
-      const got = parsed.find(f => f.path === pf.path) || parsed[0];
-      if (got) { slot.content = got.content; slot.type = isImg ? "image" : "text"; if (isImg) slot.pixels = got.type === "image" ? got.pixels : parsePixels(got.content); slot.closed = !res.truncated; }
-      else if (!isImg) { slot.content = stripFences(res.text.trim()) + "\n"; slot.closed = !res.truncated; }
-      else { state.project.files.pop(); }
+      for (const s of slots) {
+        const got = parsed.find(f => f.path === s.path) || (slots.length === 1 ? parsed[0] : null);
+        if (got) { s.content = got.content; if (s.type === "image") s.pixels = got.type === "image" ? got.pixels : parsePixels(got.content); s.closed = !res.truncated; }
+        else if (slots.length === 1 && s.type === "text") { s.content = stripFences(res.text.trim()) + "\n"; s.closed = !res.truncated; }
+      }
+      state.project.files = state.project.files.filter(f => !(slots.includes(f) && !f.content));
       // Weitere Dateien, die die KI nebenbei geschrieben hat, übernehmen
-      for (const extra of parsed) if (extra !== got && !state.project.files.some(f => f.path === extra.path)) state.project.files.push(extra);
+      for (const extra of parsed) if (!state.project.files.some(f => f.path === extra.path)) state.project.files.push(extra);
       renderProject(true);
     }
+    console.debug("[Block-Schmiede] Dateien geschrieben in", Math.round((Date.now() - t0) / 1000), "s");
 
     // Schritt 3: Gradle-Dateien und Prüfung
     if (mode === "mod") { setStatus("work", "Schritt 3 von 3: Hole echte Fabric-Versionen …"); await applyFabricScaffold(state.project, version); }
     if (mode === "shader") autoFixShaders(state.project);
     ok = true;
-    finish("ok", `Fertig: ${state.project.files.length} Dateien, jede einzeln geschrieben.`);
+    finish("ok", `Fertig: ${state.project.files.length} Dateien in ${Math.max(1, Math.round((Date.now() - buildStart) / 60000))} Min.`);
   } catch (e) {
     $("loadbar").hidden = true;
     if (e && e.code === "cancelled") finish("err", "Gestoppt. Was schon fertig war, bleibt hier.");
@@ -2282,6 +2451,379 @@ async function deepBuild(desc) {
   }
   if (fallback) { Object.assign(state, before); state.mode = mode; state.version = version; return quickBuild(desc); }
   if (state.project.files.length && !state.isExample) store.set("last-project", JSON.stringify({ raw: serialize(state.project), mode: state.projMode, version: state.projVersion }));
+  state.rev++;
+  renderProject(false);
+  if (ok) await selfRepair(0);
+}
+
+/* =====================================================================
+   SHADER-BAUKASTEN
+   Die KI entscheidet nur, WAS rein soll und WIE STARK (ein kleines JSON).
+   Die Werkstatt baut daraus mit geprüften Bausteinen alle Dateien.
+   Das ist schnell (wenig Text für die KI), lässt sich immer übersetzen
+   und alle Werte werden zu Schiebereglern im Spiel.
+   ===================================================================== */
+const KIT_LIMITS = {
+  waveHeight: [0, 0.4], waveSpeed: [0.2, 5], glint: [0, 5], windStrength: [0, 0.25],
+  fogDensity: [0.001, 0.08], fogTint: [0, 1], sunGlow: [0, 2], skySaturation: [0.3, 2.5],
+  saturation: [0, 2.5], contrast: [0.6, 1.8], brightness: [0.5, 1.6], warmth: [-0.4, 0.5], bloom: [0, 4], vignette: [0, 1]
+};
+function kitDefaults(desc) {
+  const d = desc.toLowerCase(), has = (...w) => w.some(x => d.includes(x));
+  const k = {
+    name: "", info: "",
+    water: has("wasser", "water", "welle", "meer", "glitzer", "ozean", "fluss", "see "), waveHeight: 0.12, waveSpeed: 1.6, waterColor: [0.05, 0.3, 0.6], glint: 2.5,
+    wind: has("wind", "weh", "blätter", "blaetter", "wiegen", "pflanze", "bewegend"), windStrength: 0.07,
+    fog: has("nebel", "fog", "dunst", "neblig", "gruselig", "grusel"), fogDensity: 0.02, fogColor: [0.6, 0.65, 0.75], fogTint: 0.3,
+    sky: has("himmel", "sky", "sonnenuntergang", "sonnenaufgang", "sonne"), sunGlow: 0.6, skySaturation: 1.2,
+    comic: has("comic", "umriss", "outline", "cartoon"), underwater: has("unterwasser", "unter wasser", "tauch"),
+    saturation: 1.2, contrast: 1.1, brightness: 1.0, warmth: 0.0, bloom: has("bloom", "leucht", "glow", "strahl") ? 1.5 : 0.6, vignette: 0.3
+  };
+  if (has("bewegende wellen", "wellen")) k.water = true;
+  if (has("warm", "abend", "sonnenuntergang", "gemütlich")) k.warmth = 0.18;
+  if (has("kalt", "winter", "eis", "frost")) k.warmth = -0.2;
+  if (has("grusel", "horror", "dunkel")) { k.brightness = 0.8; k.saturation = 0.7; k.fogColor = [0.3, 0.45, 0.35]; k.fogTint = 0.7; k.fogDensity = 0.035; }
+  if (has("bunt", "kräftig", "kraeftig", "leuchtend")) k.saturation = 1.5;
+  if (has("realist")) { k.saturation = 1.1; k.bloom = 1.0; k.sky = true; }
+  return k;
+}
+function kitMerge(base, ai) {
+  const k = { ...base };
+  if (!ai || typeof ai !== "object") return k;
+  for (const key of Object.keys(base)) {
+    const v = ai[key];
+    if (v === undefined || v === null) continue;
+    if (typeof base[key] === "boolean") k[key] = !!v || base[key];          // ein verlangter Effekt bleibt drin
+    else if (typeof base[key] === "number" && isFinite(+v)) { const [lo, hi] = KIT_LIMITS[key] || [-Infinity, Infinity]; k[key] = Math.min(hi, Math.max(lo, +v)); }
+    else if (Array.isArray(base[key]) && Array.isArray(v) && v.length >= 3) k[key] = v.slice(0, 3).map(x => Math.min(1, Math.max(0, +x || 0)));
+    else if (typeof base[key] === "string" && typeof v === "string") k[key] = v.slice(0, 80);
+  }
+  return k;
+}
+const fx = (v, d = 3) => (+v).toFixed(d).replace(/0+$/, "").replace(/\.$/, ".0");
+function optDefine(name, v, list) {
+  const vals = [...new Set([...list, +v].map(x => +(+x).toFixed(3)))].sort((a, b) => a - b);
+  return `#define ${name} ${fx(v)} // [${vals.map(x => fx(x)).join(" ")}]`;
+}
+function kitFiles(k) {
+  const F = [], add = (path, content) => F.push({ path, type: "text", content: content.replace(/\n{3,}/g, "\n\n"), closed: true });
+  if (k.water || k.wind) {
+    const lines = ["# Block-IDs für mc_Entity (Block-Schmiede Baukasten)"];
+    if (k.water) lines.push("block.10001=minecraft:water minecraft:flowing_water");
+    if (k.wind) {
+      lines.push("block.10002=minecraft:oak_leaves minecraft:birch_leaves minecraft:spruce_leaves minecraft:jungle_leaves minecraft:acacia_leaves minecraft:dark_oak_leaves minecraft:mangrove_leaves minecraft:cherry_leaves minecraft:azalea_leaves");
+      lines.push("block.10003=minecraft:short_grass minecraft:grass minecraft:tall_grass minecraft:fern minecraft:large_fern minecraft:dandelion minecraft:poppy minecraft:wheat");
+    }
+    add("shaders/block.properties", lines.join("\n") + "\n");
+  }
+  // ---------- Blöcke ----------
+  add("shaders/gbuffers_terrain.vsh", `#version 120
+${k.wind ? optDefine("WIND_STRENGTH", k.windStrength, [0, 0.03, 0.06, 0.1, 0.15, 0.2]) + "\n" : ""}attribute vec4 mc_Entity;
+attribute vec2 mc_midTexCoord;
+uniform float frameTimeCounter;
+uniform vec3 cameraPosition;
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferModelViewInverse;
+varying vec2 texcoord;
+varying vec2 lmcoord;
+varying vec4 glcolor;
+void main() {
+    texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
+    glcolor = gl_Color;
+    vec4 pos = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
+${k.wind ? `    // Wind: Blätter und die obere Hälfte von Pflanzen bewegen sich
+    bool leaf = mc_Entity.x == 10002.0;
+    bool plant = mc_Entity.x == 10003.0 && gl_MultiTexCoord0.t < mc_midTexCoord.t;
+    if (leaf || plant) {
+        vec3 w = pos.xyz + cameraPosition;
+        float t = frameTimeCounter * 2.0;
+        float s = WIND_STRENGTH * (plant ? 1.6 : 1.0);
+        pos.x += sin(t + w.x * 0.7 + w.z * 0.3) * s;
+        pos.z += cos(t * 0.8 + w.z * 0.6 + w.y * 0.2) * s;
+    }
+` : ""}    gl_Position = gl_ProjectionMatrix * (gbufferModelView * pos);
+}
+`);
+  add("shaders/gbuffers_terrain.fsh", `#version 120
+uniform sampler2D texture;
+uniform sampler2D lightmap;
+varying vec2 texcoord;
+varying vec2 lmcoord;
+varying vec4 glcolor;
+void main() {
+    vec4 color = texture2D(texture, texcoord) * glcolor;
+    if (color.a < 0.1) discard;
+    color.rgb *= texture2D(lightmap, lmcoord).rgb;
+    /* DRAWBUFFERS:0 */
+    gl_FragData[0] = color;
+}
+`);
+  // ---------- Wasser ----------
+  if (k.water) {
+    add("shaders/gbuffers_water.vsh", `#version 120
+${optDefine("WAVE_HEIGHT", k.waveHeight, [0, 0.05, 0.1, 0.15, 0.2, 0.3])}
+${optDefine("WAVE_SPEED", k.waveSpeed, [0.5, 1.0, 1.5, 2.0, 3.0, 4.0])}
+attribute vec4 mc_Entity;
+uniform float frameTimeCounter;
+uniform vec3 cameraPosition;
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferModelViewInverse;
+varying vec2 texcoord;
+varying vec2 lmcoord;
+varying vec4 glcolor;
+varying vec3 normal;
+varying vec3 viewPos;
+varying float isWater;
+void main() {
+    texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
+    glcolor = gl_Color;
+    normal = normalize(gl_NormalMatrix * gl_Normal);
+    isWater = mc_Entity.x == 10001.0 ? 1.0 : 0.0;
+    vec4 pos = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
+    if (isWater > 0.5) {
+        // Wellen: zwei Sinuswellen übereinander
+        vec3 w = pos.xyz + cameraPosition;
+        float t = frameTimeCounter * WAVE_SPEED;
+        pos.y += (sin(t + w.x * 0.8 + w.z * 0.5) + sin(t * 1.3 + w.z * 1.1) * 0.5) * WAVE_HEIGHT;
+    }
+    vec4 vp = gbufferModelView * pos;
+    viewPos = vp.xyz;
+    gl_Position = gl_ProjectionMatrix * vp;
+}
+`);
+    add("shaders/gbuffers_water.fsh", `#version 120
+${optDefine("WATER_R", k.waterColor[0], [0, 0.1, 0.2, 0.4, 0.6])}
+${optDefine("WATER_G", k.waterColor[1], [0.1, 0.2, 0.3, 0.5, 0.7])}
+${optDefine("WATER_B", k.waterColor[2], [0.2, 0.4, 0.6, 0.8, 1.0])}
+${optDefine("GLINT", k.glint, [0, 1, 2, 3, 4])}
+${optDefine("WAVE_SPEED", k.waveSpeed, [0.5, 1.0, 1.5, 2.0, 3.0, 4.0])}
+uniform sampler2D texture;
+uniform sampler2D lightmap;
+uniform vec3 sunPosition;
+uniform float frameTimeCounter;
+varying vec2 texcoord;
+varying vec2 lmcoord;
+varying vec4 glcolor;
+varying vec3 normal;
+varying vec3 viewPos;
+varying float isWater;
+void main() {
+    vec4 color = texture2D(texture, texcoord) * glcolor;
+    vec3 light = texture2D(lightmap, lmcoord).rgb;
+    color.rgb *= light;
+    if (isWater > 0.5) {
+        float t = frameTimeCounter * WAVE_SPEED;
+        vec3 n = normalize(normal + vec3(sin(t + viewPos.x * 0.5), 0.0, cos(t * 1.3 + viewPos.z * 0.5)) * 0.06);
+        vec3 v = normalize(-viewPos);
+        vec3 h = normalize(normalize(sunPosition) + v);
+        float glint = pow(max(dot(n, h), 0.0), 120.0) * GLINT * lmcoord.y;
+        float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+        color.rgb = mix(color.rgb, vec3(WATER_R, WATER_G, WATER_B) * light, 0.6) + vec3(glint);
+        color.a = mix(0.6, 0.95, fresnel);
+    }
+    /* DRAWBUFFERS:0 */
+    gl_FragData[0] = color;
+}
+`);
+  }
+  // ---------- Himmel ----------
+  if (k.sky) {
+    add("shaders/gbuffers_skybasic.vsh", `#version 120
+varying vec3 viewPos;
+varying vec4 glcolor;
+void main() {
+    gl_Position = ftransform();
+    viewPos = (gl_ModelViewMatrix * gl_Vertex).xyz;
+    glcolor = gl_Color;
+}
+`);
+    add("shaders/gbuffers_skybasic.fsh", `#version 120
+${optDefine("SUN_GLOW", k.sunGlow, [0, 0.3, 0.6, 1.0, 1.5])}
+${optDefine("SKY_SATURATION", k.skySaturation, [0.6, 1.0, 1.2, 1.5, 2.0])}
+uniform vec3 skyColor;
+uniform vec3 fogColor;
+uniform vec3 sunPosition;
+uniform vec3 upPosition;
+varying vec3 viewPos;
+varying vec4 glcolor;
+void main() {
+    vec3 dir = normalize(viewPos);
+    float up = dot(dir, normalize(upPosition));
+    float sun = max(dot(dir, normalize(sunPosition)), 0.0);
+    vec3 sky = mix(fogColor, skyColor, smoothstep(-0.1, 0.4, up));
+    sky = mix(vec3(dot(sky, vec3(0.333))), sky, SKY_SATURATION);
+    sky += vec3(1.0, 0.55, 0.25) * pow(sun, 6.0) * SUN_GLOW;
+    sky += vec3(1.0, 0.9, 0.7) * pow(sun, 400.0) * 3.0;
+    /* DRAWBUFFERS:0 */
+    gl_FragData[0] = vec4(sky, glcolor.a);
+}
+`);
+  }
+  // ---------- Nebel / Comic (composite) ----------
+  if (k.fog || k.comic) {
+    add("shaders/composite.vsh", `#version 120
+varying vec2 texcoord;
+void main() {
+    gl_Position = ftransform();
+    texcoord = gl_MultiTexCoord0.xy;
+}
+`);
+    add("shaders/composite.fsh", `#version 120
+${k.fog ? optDefine("FOG_DENSITY", k.fogDensity, [0.005, 0.01, 0.02, 0.03, 0.05]) + "\n" + optDefine("FOG_TINT", k.fogTint, [0, 0.3, 0.6, 1.0]) + "\n" + optDefine("FOG_R", k.fogColor[0], [0.2, 0.4, 0.6, 0.8]) + "\n" + optDefine("FOG_G", k.fogColor[1], [0.2, 0.4, 0.6, 0.8]) + "\n" + optDefine("FOG_B", k.fogColor[2], [0.2, 0.4, 0.6, 0.8]) + "\n" : ""}${k.comic ? optDefine("OUTLINE", 1.0, [0, 0.5, 1.0]) + "\n" + optDefine("COLOR_STEPS", 6, [3, 4, 6, 8, 12]) + "\n" : ""}uniform sampler2D colortex0;
+uniform sampler2D depthtex0;
+uniform mat4 gbufferProjectionInverse;
+uniform vec3 fogColor;
+uniform float rainStrength;
+uniform float viewWidth;
+uniform float viewHeight;
+uniform float near;
+uniform float far;
+varying vec2 texcoord;
+vec3 viewPosFrom(vec2 uv, float depth) {
+    vec4 p = gbufferProjectionInverse * vec4(vec3(uv, depth) * 2.0 - 1.0, 1.0);
+    return p.xyz / p.w;
+}
+float linearDepth(float d) {
+    return (2.0 * near) / (far + near - d * (far - near));
+}
+void main() {
+    vec3 color = texture2D(colortex0, texcoord).rgb;
+    float depth = texture2D(depthtex0, texcoord).r;
+${k.comic ? `    // Comic: wenige Farbstufen und schwarze Umrisse an Tiefen-Kanten
+    vec2 px = 1.0 / vec2(viewWidth, viewHeight);
+    float d = linearDepth(depth);
+    float e = abs(linearDepth(texture2D(depthtex0, texcoord + vec2(px.x, 0.0)).r) - d)
+            + abs(linearDepth(texture2D(depthtex0, texcoord - vec2(px.x, 0.0)).r) - d)
+            + abs(linearDepth(texture2D(depthtex0, texcoord + vec2(0.0, px.y)).r) - d)
+            + abs(linearDepth(texture2D(depthtex0, texcoord - vec2(0.0, px.y)).r) - d);
+    float edge = smoothstep(0.02, 0.06, e / max(d, 0.0001)) * OUTLINE;
+    color = floor(color * COLOR_STEPS + 0.5) / COLOR_STEPS;
+    color *= 1.0 - edge;
+` : ""}${k.fog ? `    // Nebel: je weiter weg, desto mehr Nebelfarbe
+    if (depth < 1.0) {
+        float dist = length(viewPosFrom(texcoord, depth));
+        float fog = 1.0 - exp(-dist * FOG_DENSITY * (1.0 + rainStrength * 2.0));
+        vec3 fc = mix(fogColor, vec3(FOG_R, FOG_G, FOG_B), FOG_TINT);
+        color = mix(color, fc, clamp(fog, 0.0, 1.0));
+    }
+` : ""}    /* DRAWBUFFERS:0 */
+    gl_FragData[0] = vec4(color, 1.0);
+}
+`);
+  }
+  // ---------- Bild-Look (final) ----------
+  add("shaders/final.vsh", `#version 120
+varying vec2 texcoord;
+void main() {
+    gl_Position = ftransform();
+    texcoord = gl_MultiTexCoord0.xy;
+}
+`);
+  add("shaders/final.fsh", `#version 120
+${optDefine("SATURATION", k.saturation, [0.5, 0.8, 1.0, 1.2, 1.5, 2.0])}
+${optDefine("CONTRAST", k.contrast, [0.8, 1.0, 1.1, 1.2, 1.4])}
+${optDefine("BRIGHTNESS", k.brightness, [0.7, 0.85, 1.0, 1.15, 1.3])}
+${optDefine("WARMTH", k.warmth, [-0.3, -0.15, 0, 0.15, 0.3])}
+${optDefine("BLOOM", k.bloom, [0, 0.5, 1.0, 1.5, 2.0, 3.0])}
+${optDefine("VIGNETTE", k.vignette, [0, 0.2, 0.4, 0.6, 0.8])}
+uniform sampler2D colortex0;
+uniform float viewWidth;
+uniform float viewHeight;
+uniform float frameTimeCounter;
+uniform int isEyeInWater;
+varying vec2 texcoord;
+void main() {
+    vec2 uv = texcoord;
+${k.underwater ? `    if (isEyeInWater == 1) uv += vec2(sin(uv.y * 20.0 + frameTimeCounter * 2.0), cos(uv.x * 20.0 + frameTimeCounter * 2.0)) * 0.003;
+` : ""}    vec3 c = texture2D(colortex0, uv).rgb;
+    if (BLOOM > 0.0) {
+        // Leuchten: helle Stellen in der Umgebung strahlen ab
+        vec2 px = 3.0 / vec2(viewWidth, viewHeight);
+        vec3 glow = vec3(0.0);
+        for (int i = -3; i <= 3; i++) {
+            for (int j = -3; j <= 3; j++) {
+                glow += max(texture2D(colortex0, uv + vec2(float(i), float(j)) * px).rgb - 0.7, 0.0);
+            }
+        }
+        c += glow / 49.0 * BLOOM;
+    }
+    c *= BRIGHTNESS;
+    c *= vec3(1.0 + WARMTH, 1.0 + WARMTH * 0.3, 1.0 - WARMTH * 0.7);
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(l), c, SATURATION);
+    c = (c - 0.5) * CONTRAST + 0.5;
+${k.underwater ? `    if (isEyeInWater == 1) c = mix(c, vec3(0.05, 0.3, 0.45), 0.35);
+` : ""}    vec2 d = texcoord - 0.5;
+    c *= 1.0 - dot(d, d) * VIGNETTE * 2.0;
+    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+`);
+  const proj = { files: F };
+  add("shaders/shaders.properties", autoShaderFile("shaders/shaders.properties", proj, ""));
+  add("shaders/lang/de_de.lang", autoShaderFile("shaders/lang/de_de.lang", proj, ""));
+  add("shaders/lang/en_us.lang", autoShaderFile("shaders/lang/en_us.lang", proj, ""));
+  return F;
+}
+const KIT_PROMPT = `Du bist die Design-KI der Block-Schmiede. Ein Spieler beschreibt einen Minecraft-Shader. Du baust KEINEN Code, sondern entscheidest nur, welche Effekte rein sollen und wie stark, damit es genau so aussieht, wie der Spieler es will. Die Effekte sollen deutlich sichtbar sein.
+
+Antworte NUR mit einem JSON-Objekt mit diesen Feldern (Zahlen im angegebenen Bereich, Farben als [rot, grün, blau] von 0 bis 1):
+{"name": "kurzer Shader-Name", "info": "ein Satz auf Deutsch, was der Shader macht",
+ "water": true/false, "waveHeight": 0-0.4, "waveSpeed": 0.2-5, "waterColor": [r,g,b], "glint": 0-5,
+ "wind": true/false, "windStrength": 0-0.25,
+ "fog": true/false, "fogDensity": 0.001-0.08, "fogColor": [r,g,b], "fogTint": 0-1,
+ "sky": true/false, "sunGlow": 0-2, "skySaturation": 0.3-2.5,
+ "comic": true/false, "underwater": true/false,
+ "saturation": 0-2.5, "contrast": 0.6-1.8, "brightness": 0.5-1.6, "warmth": -0.4-0.5, "bloom": 0-4, "vignette": 0-1}
+
+Beispiel: "Gruseliger grüner Nebel" -> {"name":"Grünes Grauen","info":"Dichter grünlicher Nebel und dunkle, entsättigte Farben.","water":false,"waveHeight":0.1,"waveSpeed":1.5,"waterColor":[0.05,0.3,0.6],"glint":2,"wind":false,"windStrength":0.05,"fog":true,"fogDensity":0.04,"fogColor":[0.25,0.5,0.3],"fogTint":0.8,"sky":false,"sunGlow":0.3,"skySaturation":1,"comic":false,"underwater":false,"saturation":0.7,"contrast":1.15,"brightness":0.8,"warmth":-0.1,"bloom":0.5,"vignette":0.6}`;
+
+/* Baukasten-Bau: KI wählt Werte (schnell), Werkstatt baut die Dateien */
+async function shaderKitBuild(desc) {
+  if (state.busy) return;
+  const version = state.version, key = $("brain").value, t0 = Date.now();
+  state.busy = true; state.followLast = false;
+  state.ctl = new AbortController();
+  const before = { project: state.project, projMode: state.projMode, projVersion: state.projVersion, isExample: state.isExample };
+  state.projMode = "shader"; state.projVersion = version; state.isExample = false;
+  state.project = { name: "", info: "", files: [], guide: [], request: desc };
+  $("go").hidden = true; $("stop").hidden = false;
+  setStatus("work", "KI startet …");
+  renderProject(true);
+  const base = kitDefaults(desc);
+  let ai = null, ok = false;
+  try {
+    setStatus("work", "Schritt 1 von 2: Die KI entwirft deinen Shader …");
+    const res = await Brain.generate(key, [
+      { role: "system", content: KIT_PROMPT },
+      { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\nVorschlag der Werkstatt (passe ihn an den Auftrag an): ${JSON.stringify(base)}` }
+    ], { signal: state.ctl.signal, maxTokens: 600, onProgress: r => setStatus("work", progressText(r)),
+      onText: ({ text }) => { $("loadbar").hidden = true; setStatus("work", `Schritt 1 von 2: Die KI entwirft deinen Shader … (${text.length} Zeichen)`); } });
+    const a = res.text.indexOf("{"), b = res.text.lastIndexOf("}");
+    if (a >= 0 && b > a) { try { ai = JSON.parse(res.text.slice(a, b + 1)); } catch { try { ai = JSON.parse(res.text.slice(a, b + 1).replace(/,\s*([}\]])/g, "$1")); } catch {} } }
+    console.debug("[Block-Schmiede] Design:", res.text);
+  } catch (e) {
+    if (e && e.code === "cancelled") { finish("err", "Gestoppt."); Object.assign(state, before); state.rev++; renderProject(false); return; }
+    // Ohne KI-Entwurf geht es trotzdem: dann mit dem Vorschlag der Werkstatt
+    console.debug("[Block-Schmiede] Design fehlgeschlagen:", e);
+  }
+  const k = kitMerge(base, ai);
+  setStatus("work", "Schritt 2 von 2: Baue die Dateien aus geprüften Bausteinen …");
+  state.project = {
+    name: k.name || desc.replace(/[^\wäöüÄÖÜ ]+/g, " ").trim().split(/\s+/).slice(0, 3).join(" ") || "Mein Shader",
+    info: k.info || desc.slice(0, 140), request: desc, design: k,
+    files: kitFiles(k),
+    guide: [
+      "Installiere Iris (mit Fabric) oder OptiFine für deine Minecraft-Version.",
+      "Lade die ZIP herunter und lege sie unverändert in .minecraft/shaderpacks (oder nutze den Block-Schmiede Starter).",
+      "Im Spiel: Optionen > Grafik > Shaderpakete, den Shader auswählen und auf Fertig klicken.",
+      "Unter „Shader-Einstellungen“ kannst du alle Werte mit Schiebereglern anpassen."
+    ]
+  };
+  ok = true;
+  finish("ok", `Fertig in ${Math.max(1, Math.round((Date.now() - t0) / 1000))} Sekunden${ai ? "" : " (ohne KI-Entwurf, mit dem Vorschlag der Werkstatt)"}.`);
+  store.set("last-project", JSON.stringify({ raw: serialize(state.project), mode: "shader", version }));
   state.rev++;
   renderProject(false);
   if (ok) await selfRepair(0);
@@ -2301,7 +2843,8 @@ function quickBuild(desc) {
 function buildNew() {
   const desc = $("desc").value.trim();
   if (!desc) { toast("Schreib zuerst, was gebaut werden soll."); $("desc").focus(); return; }
-  if ($("deep").checked) deepBuild(desc); else quickBuild(desc);
+  if (state.mode === "shader" && $("kit").checked) shaderKitBuild(desc);
+  else if ($("deep").checked) deepBuild(desc); else quickBuild(desc);
 }
 function buildChange(kind) {
   const p = state.project; if (!p || !p.files.length || state.busy) return;
@@ -3107,6 +3650,37 @@ void main() { gl_FragColor = vec4(texture2D(colortex0, texcoord).rgb, 1.0); }` }
     T = makeTextures();
     VAO = { sky: makeVAO(buildSky(), true), sun: makeVAO(buildCelestial(22)), moon: makeVAO(buildCelestial(16)), screen: makeVAO(buildScreenQuad()) };
   }
+  /* Wirkungs-Messung: Bild ohne Shader und mit Shader vergleichen */
+  api.measureEffect = (proj, version) => {
+    if (!gl || !resize()) return null;
+    const keep = { pack: pv.pack, time: pv.time, yaw: pv.yaw, pitch: pv.pitch, dist: pv.dist, rain: pv.rain };
+    const w = canvas.width, h = canvas.height, fixedNow = pv.t0 + 4000;
+    let base = null, test = null, out = null;
+    try {
+      base = compilePack({ files: [] }, version);
+      test = compilePack(proj, version);
+      const shot = (P, t) => { pv.pack = P; pv.time = t; pv.yaw = 0.9; pv.pitch = 0.42; pv.dist = 30; pv.rain = 0; render(fixedNow); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+      let best = { mean: 0, changed: 0 };
+      for (const t of [6000, 12200]) {
+        const a = shot(base, t), b = shot(test, t);
+        let sum = 0, changed = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          const d = (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3;
+          sum += d; if (d > 12) changed++;
+        }
+        const r = { mean: sum / (w * h), changed: changed / (w * h) };
+        if (r.changed > best.changed) best = r;
+      }
+      out = { mean: Math.round(best.mean * 10) / 10, changed: Math.round(best.changed * 1000) / 10 };
+    } catch { out = null; }
+    finally {
+      Object.assign(pv, keep);
+      if (base) freePack(base);
+      if (test) freePack(test);
+      try { if (pv.pack) render(performance.now()); } catch {}
+    }
+    return out;
+  };
   api.testCompile = (proj, version) => {
     if (!gl) return null;
     try { const P = compilePack(proj, version); freePack(P); return null; }
@@ -3142,6 +3716,11 @@ function updatePreview(writing) {
   if (writing) { Preview.pause(); return; }
   if (Preview.rev === state.rev) return;
   Preview.show(state.project, state.projMode, state.projVersion, state.rev);
+  // Nach dem Anzeigen einmal messen, wie stark der Shader das Bild verändert
+  if (state.projMode === "shader" && !state.project.effect && state.project.files.length) {
+    const p = state.project;
+    setTimeout(() => { if (state.project !== p) return; p.effect = Preview.measureEffect(p, state.projVersion); if (p.effect) renderProject(false); }, 600);
+  }
 }
 
 /* ---------- Ereignisse ---------- */
@@ -3213,7 +3792,7 @@ async function runSpeedTest() {
   } finally { btn.disabled = false; }
 }
 $("speed").onclick = runSpeedTest;
-{ const m = location.hash.match(/^#speedtest(?:-(klein|mittel|gross))?$/); if (m) { if (m[1]) $("brain").value = m[1]; setTimeout(runSpeedTest, 500); } }
+{ const m = location.hash.match(/^#speedtest(?:-(klein|mittel|gross|riesig))?$/); if (m) { if (m[1]) $("brain").value = m[1]; setTimeout(runSpeedTest, 500); } }
 function showEngine(ol) {
   const info = $("engine-info"); info.textContent = "";
   if (ol) { info.textContent = "KI-Motor: Ollama auf deinem PC ✓ (schnell, ohne Internet)"; return; }

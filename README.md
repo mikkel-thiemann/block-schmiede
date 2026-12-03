@@ -7,9 +7,12 @@ Eine Werkstatt für Minecraft: Beschreibe einen **Shader**, eine **Fabric-Mod** 
 ## Was die Seite kann
 
 - **Eigene KI:** Ein Programmier-Sprachmodell (Qwen2.5-Coder, klein/mittel/gross) läuft auf deinem Computer. Kein Konto, keine Kosten, offline.
-  - **Mit Ollama (empfohlen, schnell):** `ki-einrichten.bat` doppelklicken. Das installiert Ollama, erlaubt der Webseite den Zugriff und lädt das Gehirn. Die Seite findet Ollama dann automatisch.
+  - **Mit Ollama (empfohlen, schnell):** Einmal `ki-einrichten.bat` doppelklicken. Das installiert Ollama, erlaubt der Webseite den Zugriff und lädt das Gehirn. Danach immer mit `Block-Schmiede.bat` starten: Die Seite läuft dann auf `http://localhost:8790` und findet Ollama ohne Extra-Erlaubnis. (Auf der GitHub-Seite fragt Chrome zuerst, ob die Seite auf das lokale Netzwerk zugreifen darf.)
   - **Ohne Ollama:** Die KI läuft im Browser über WebGPU (Chrome oder Edge). Auf manchen Laptops ist das sehr langsam – der Knopf „Geschwindigkeit testen“ zeigt, wie lange ein Projekt dauern würde.
 - **Auftrags-Prüfung:** Die Seite liest aus deiner Beschreibung ab, was drin sein muss (z.B. Wasser, Nebel, Schwert, Rezept, Zähler) und prüft danach, ob es wirklich gebaut wurde. Fehlt etwas, baut die Selbstreparatur es nach.
+- **Shader-Baukasten (Standard für Shader):** Die KI entwirft nur, welche Effekte rein sollen und wie stark (Wellen, Nebel, Wind, Himmel, Comic, Farben, Leuchten). Die Werkstatt baut daraus mit geprüften Bausteinen alle Dateien. Das ist schnell (mit dem 14B-Gehirn etwa 2–3 Minuten), lässt sich immer übersetzen, und jeder Wert wird ein Schieberegler im Spiel.
+- **Wirkungs-Messung:** Die Seite vergleicht die Mini-Welt mit und ohne Shader. Verändert ein Shader fast nichts, gilt das als Fehler.
+- **Shader-Doktor und Schleifen-Wächter:** Fehlende Anmeldungen ergänzt die Werkstatt selbst; hängt die KI in einer Endlosschleife, wird sie gestoppt.
 - **Wissensbibliothek:** Geprüfte Bausteine für jede Minecraft-Version (Items, Blöcke, Essen, Werkzeuge, Rezepte, Erz-Erzeugung, Shader für Wasser, Wind, Nebel, Himmel, Schatten, Comic-Look, Datapack-Zähler, Trigger und mehr). Die KI sucht sich passend zum Auftrag die richtigen heraus.
 - **Gründlich-Modus:** Die KI plant zuerst alle Dateien und schreibt dann jede einzeln, mit den schon fertigen Dateien vor Augen.
 - **Selbstreparatur:** Nach dem Bauen prüft die Seite alle Dateien (Java-Klassen, Klammern, fehlende Klassen und Texturen, unbekannte Befehle, JSON) und testet Shader in der 3D-Vorschau. Findet sie Fehler, repariert die KI sie selbst (bis zu 3 Runden).
