@@ -133,7 +133,7 @@ function Sortiere($liste) {
 function Zeige($z) {
     $extra = @()
     if ($z.Version) { $extra += $z.Version }
-    if ($z.Iris) { $extra += 'Iris' }
+    if ($z.Iris) { $extra += 'Iris' } elseif ($z.Art -eq 'modrinth') { $extra += 'ohne Iris' }
     if ($z.OptiFine) { $extra += 'OptiFine' }
     if ($z.Version -eq $version) { $extra += 'passt!' }
     if ($extra.Count) { return "$($z.Name)  [$($extra -join ', ')]" }
@@ -144,7 +144,8 @@ function Zeige($z) {
 $ziel = $null
 switch ($art) {
     'shader' {
-        $kandidaten = @($ziele | Where-Object { $_.Iris -or $_.OptiFine })
+        # Profile mit Iris zuerst, aber auch Fabric-Profile ohne Iris anbieten (Iris kann nachinstalliert werden)
+        $kandidaten = @($ziele | Where-Object { $_.Iris -or $_.OptiFine }) + @($ziele | Where-Object { -not ($_.Iris -or $_.OptiFine) -and $_.Art -eq 'modrinth' -and ((Test-Path (Join-Path $_.Pfad '.fabric')) -or ($_.Name -match 'fabric')) })
         if ($kandidaten.Count -eq 0) {
             Schreib ''
             Schreib 'Kein Profil mit Iris oder OptiFine gefunden.' 'Red'
@@ -152,6 +153,27 @@ switch ($art) {
             $kandidaten = $ziele
         }
         $ziel = Waehle 'In welches Profil soll der Shader?' (Sortiere $kandidaten) ${function:Zeige}
+        if (-not $ziel.Iris -and -not $ziel.OptiFine) {
+            # Ohne Iris laedt Minecraft keine Shader: anbieten, Iris + Sodium von Modrinth zu holen
+            Schreib ''
+            Schreib "In '$($ziel.Name)' ist kein Iris installiert. Ohne Iris zeigt Minecraft keine Shader." 'Yellow'
+            $ok = if ($Test) { 'n' } else { Read-Host "Soll ich Iris und Sodium fuer Minecraft $version von Modrinth installieren? (j/n)" }
+            if ($ok -match '^[jJyY]') {
+                $modsDir = Join-Path $ziel.Pfad 'mods'
+                New-Item -ItemType Directory -Force $modsDir | Out-Null
+                foreach ($projekt in @('sodium', 'iris')) {
+                    $url = "https://api.modrinth.com/v2/project/$projekt/version?loaders=%5B%22fabric%22%5D&game_versions=%5B%22$version%22%5D"
+                    $vers = @(Invoke-RestMethod $url -Headers @{ 'User-Agent' = 'block-schmiede-starter' })
+                    $wahl = @($vers | Where-Object { $_.version_type -eq 'release' }) + $vers | Select-Object -First 1
+                    if (-not $wahl) { Schreib "Keine $projekt-Version fuer $version gefunden." 'Red'; continue }
+                    $datei = $wahl.files | Where-Object { $_.primary } | Select-Object -First 1
+                    if (-not $datei) { $datei = $wahl.files | Select-Object -First 1 }
+                    Invoke-WebRequest $datei.url -OutFile (Join-Path $modsDir $datei.filename) -UseBasicParsing
+                    Schreib "Installiert: $($datei.filename)" 'Green'
+                }
+                $ziel.Iris = $true
+            }
+        }
         Kopiere $zip.FullName (Join-Path $ziel.Pfad 'shaderpacks')
         if (-not $Test) {
             if ($ziel.Iris) {
