@@ -238,7 +238,7 @@ textarea.small { min-height: 84px; font-size: 14px; }
         <div class="chips" id="chips"></div>
       </div>
 
-      <label class="pv-check" for="kit"><input type="checkbox" id="kit" checked> Shader-Baukasten: KI entwirft, Werkstatt baut (schnell und sicher)</label>
+      <label class="pv-check" for="kit"><input type="checkbox" id="kit" checked> Baukasten: KI entwirft, Werkstatt baut (schnell und sicher)</label>
       <label class="pv-check" for="deep"><input type="checkbox" id="deep" checked> Gründlich: erst planen, dann jede Datei einzeln schreiben</label>
       <label class="pv-check" for="autofix"><input type="checkbox" id="autofix" checked> Fehler selbst reparieren (prüft und testet, bis zu 3 Runden)</label>
       <p class="hint" id="engine-info">KI-Motor wird gesucht …</p>
@@ -747,7 +747,7 @@ function modConsistency(p) {
 }
 
 /* ---------- Prüfung ---------- */
-const MC_COMMANDS = new Set("advancement attribute ban bossbar clear clone damage data datapack debug defaultgamemode deop dialog difficulty effect enchant execute experience xp fill fillbiome forceload function gamemode gamerule give help item jfr kick kill list locate loot me msg tell w op pardon particle perf place playsound random recipe reload return ride rotate save-all say schedule scoreboard seed setblock setidletimeout setworldspawn spawnpoint spectate spreadplayers stop stopsound stopwatch summon tag team teammsg tm teleport tp tellraw test tick time title transfer trigger version waypoint weather whitelist worldborder".split(" "));
+const MC_COMMANDS = new Set("advancement attribute ban bossbar clear clone damage data datapack debug defaultgamemode deop dialog difficulty effect enchant execute experience xp fill fillbiome forceload function gamemode gamerule give help item jfr kick kill list locate loot me msg tell w op pardon particle perf place playsound random recipe reload return ride rotate save-all say schedule scoreboard seed setblock setidletimeout setworldspawn spawnpoint spectate spreadplayers stop replaceitem stopsound stopwatch summon tag team teammsg tm teleport tp tellraw test tick time title transfer trigger version waypoint weather whitelist worldborder".split(" "));
 function check(p, mode, version) {
   const res = [];
   const paths = new Set(p.files.map(f => f.path));
@@ -911,6 +911,7 @@ function check(p, mode, version) {
   // Auftrags-Prüfung: ist wirklich drin, was verlangt wurde?
   if (p.request) for (const r of requirementsFor(mode, p.request)) {
     const okR = r.test(p);
+    if (!okR && mode === "mod" && r.label === "Erz in der Welt" && !atLeast(version, "1.19.3")) { res.push({ level: "warn", text: "Erz-Erzeugung in der Welt baut die Werkstatt erst ab Minecraft 1.19.3. Das Erz gibt es trotzdem als Block." }); continue; }
     res.push({ level: okR ? "ok" : "err", text: okR ? `Auftrag erfüllt: ${r.label}` : `Auftrag NICHT erfüllt: ${r.label} – ${r.hint}` });
   }
   if (mode === "mod") for (const msg of modConsistency(p)) res.push({ level: "err", text: msg });
@@ -2828,6 +2829,401 @@ async function shaderKitBuild(desc) {
   if (ok) await selfRepair(0);
 }
 
+/* =====================================================================
+   MOD- UND DATAPACK-BAUKASTEN
+   Wie beim Shader: Die KI entwirft (kleines JSON), die Werkstatt baut
+   Java-Code, JSON-Dateien, Befehle und Pixel-Texturen passend zur Version.
+   ===================================================================== */
+const cleanId = (s, fb = "ding") => (String(s || "").toLowerCase().replace(/^minecraft:/, "").replace(/[äöüß]/g, c => ({ ä: "ae", ö: "oe", ü: "ue", ß: "ss" })[c]).replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40)) || fb;
+const camel = s => s.split("_").filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join("") || "Mein";
+const clampN = (v, lo, hi, d) => { const n = +v; return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+const EFFECTS = ["speed", "slowness", "haste", "strength", "jump_boost", "regeneration", "resistance", "fire_resistance", "water_breathing", "invisibility", "night_vision", "absorption", "saturation", "glowing", "levitation", "luck", "slow_falling", "dolphins_grace", "conduit_power", "hero_of_the_village"];
+const effectOk = e => EFFECTS.includes(cleanId(e)) ? cleanId(e) : "speed";
+const MATERIALS = { wood: "WOOD", holz: "WOOD", stone: "STONE", stein: "STONE", iron: "IRON", eisen: "IRON", gold: "GOLD", diamond: "DIAMOND", diamant: "DIAMOND", netherite: "NETHERITE" };
+
+/* ---------- Pixel-Texturen (16x16) aus Form und Farbe ---------- */
+const kitRng = seed => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+function hexRGB(h) { const m = String(h || "").match(/^#?([0-9a-f]{6})$/i); const n = parseInt(m ? m[1] : "9b59ff", 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function rgbHex(c) { return "#" + c.map(v => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0")).join(""); }
+const tint = (c, f) => f >= 1 ? c.map(v => v + (255 - v) * (f - 1)) : c.map(v => v * f);
+function makeTexture(shape, color, seed = 1) {
+  const base = hexRGB(color), r = kitRng(seed * 7919 + shape.length);
+  const pal = { ".": null, a: rgbHex(tint(base, 0.45)), b: rgbHex(tint(base, 0.72)), c: rgbHex(base), d: rgbHex(tint(base, 1.35)), e: rgbHex(tint(base, 1.7)),
+    s: "#5a3d22", t: "#8a6239", g: "#6f6f6f", h: "#7f7f7f", i: "#919191", k: "#2b2b2b" };
+  const G = Array.from({ length: 16 }, () => Array(16).fill("."));
+  const put = (x, y, ch) => { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < 16 && y < 16) G[y][x] = ch; };
+  const fill = (test, light = true) => { for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (test(x + 0.5, y + 0.5)) { const l = light ? (16 - x - y) / 16 : 0; put(x, y, l > 0.35 ? "d" : l > -0.1 ? "c" : "b"); } };
+  const line = (x0, y0, x1, y1, ch, w = 1) => { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * 2; for (let i = 0; i <= n; i++) { const x = x0 + (x1 - x0) * i / n, y = y0 + (y1 - y0) * i / n; for (let dx = 0; dx < w; dx++) put(x + dx, y, ch); } };
+  const edge = () => { const filled = (x, y) => x >= 0 && y >= 0 && x < 16 && y < 16 && G[y][x] !== "."; const out = G.map(rw => rw.slice()); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (G[y][x] !== "." && "bcde".includes(G[y][x]) && (!filled(x + 1, y) || !filled(x, y + 1))) out[y][x] = "a"; for (let y = 0; y < 16; y++) G[y] = out[y]; };
+  const handle = (x0, y0, x1, y1) => { line(x0, y0, x1, y1, "s", 1); line(x0 + 1, y0, x1 + 1, y1, "t", 1); };
+  switch (shape) {
+    case "gem": fill((x, y) => Math.abs(x - 8) + Math.abs(y - 8) <= 6.5); put(6, 5, "e"); put(5, 6, "e"); edge(); break;
+    case "orb": fill((x, y) => (x - 8) ** 2 + (y - 8) ** 2 <= 36); put(6, 5, "e"); put(5, 6, "e"); put(6, 6, "e"); edge(); break;
+    case "ingot": fill((x, y) => y >= 6 && y <= 11 && x >= 2 + (11 - y) * 0.4 && x <= 13.5 - (11 - y) * 0.4); for (let x = 4; x < 12; x++) put(x, 6, "e"); edge(); break;
+    case "food": fill((x, y) => (x - 8) ** 2 + (y - 8) ** 2 <= 42, false); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8); if (G[y][x] !== "." && d > 5.2) G[y][x] = "b"; } for (let i = 0; i < 9; i++) put(5 + r() * 6, 5 + r() * 6, r() < 0.5 ? "a" : "e"); edge(); break;
+    case "stick": handle(3, 12, 12, 3); break;
+    case "sword": handle(2, 13, 5, 10); line(3, 9, 7, 13, "k", 1); line(6, 9, 13, 2, "c", 2); line(7, 8, 13, 2, "d", 1); put(13, 2, "e"); break;
+    case "pickaxe": handle(4, 13, 10, 7); for (let x = 3; x <= 13; x++) { const y = 3 + Math.round(((x - 8) / 5) ** 2 * 2); put(x, y, "c"); put(x, y + 1, x < 8 ? "d" : "b"); } put(8, 5, "b"); break;
+    case "axe": handle(4, 13, 11, 6); fill((x, y) => x >= 8 && x <= 13 && y >= 2 && y <= 8 && (x - 8) + (8 - y) >= 1); edge(); break;
+    case "shovel": handle(3, 13, 9, 7); fill((x, y) => (x - 11) ** 2 + (y - 5) ** 2 <= 9); edge(); break;
+    case "ore": for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) G[y][x] = "ghi"[Math.floor(r() * 3)]; for (let k = 0; k < 6; k++) { const cx = 2 + r() * 12, cy = 2 + r() * 12; for (let i = 0; i < 4; i++) put(cx + r() * 2.5 - 1, cy + r() * 2.5 - 1, ["b", "c", "d"][Math.floor(r() * 3)]); } break;
+    case "lamp": for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const fr = x === 0 || y === 0 || x === 15 || y === 15 || x === 1 || y === 1 || x === 14 || y === 14; G[y][x] = fr ? (x + y < 16 ? "b" : "a") : (r() < 0.25 ? "e" : "d"); } break;
+    default: for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) G[y][x] = x === 0 || y === 0 ? "d" : x === 15 || y === 15 ? "a" : r() < 0.15 ? "b" : "c";
+  }
+  const rows = G.map(rw => rw.join(""));
+  const used = new Set(rows.join(""));
+  const palette = Object.entries(pal).filter(([ch]) => used.has(ch) || ch === ".").map(([ch, col]) => `${ch}=${col || "transparent"}`).join(" ");
+  return `PALETTE: ${palette}\n${rows.join("\n")}`;
+}
+function textureFile(path, shape, color, seed) {
+  const content = makeTexture(shape, color, seed);
+  return { path, type: "image", content, pixels: parsePixels(content), closed: true };
+}
+
+/* ---------- Rezepte ---------- */
+function recipeJson(v, rec, ns) {
+  const I = vinfo(v), newIng = atLeast(v, "1.21.2");
+  const full = id => { const s = String(id || "").toLowerCase().trim(); return s.includes(":") ? s : (ns && rec._own && rec._own.has(cleanId(s)) ? `${ns}:${cleanId(s)}` : `minecraft:${cleanId(s)}`); };
+  const ing = id => newIng ? `"${full(id)}"` : `{ "item": "${full(id)}" }`;
+  const result = I.components ? `{ "id": "${full(rec.result)}", "count": ${rec.count || 1} }` : `{ "item": "${full(rec.result)}", "count": ${rec.count || 1} }`;
+  if (Array.isArray(rec.shapeless) && rec.shapeless.length) return `{ "type": "minecraft:crafting_shapeless", "ingredients": [ ${rec.shapeless.slice(0, 9).map(ing).join(", ")} ], "result": ${result} }\n`;
+  const pattern = (rec.pattern || []).slice(0, 3).map(p => String(p).slice(0, 3).padEnd(3, " "));
+  const keys = Object.entries(rec.key || {}).filter(([k]) => k.length === 1 && pattern.join("").includes(k));
+  return `{ "type": "minecraft:crafting_shaped", "pattern": [ ${pattern.map(p => JSON.stringify(p)).join(", ")} ], "key": { ${keys.map(([k, id]) => `"${k}": ${ing(id)}`).join(", ")} }, "result": ${result} }\n`;
+}
+
+/* ---------- Mod ---------- */
+function modDefaults(desc) {
+  const d = desc.toLowerCase(), has = (...w) => w.some(x => d.includes(x));
+  const gem = has("rubin", "ruby") ? ["ruby", "Rubin", "#d0203a"] : has("saphir", "sapphire") ? ["sapphire", "Saphir", "#2a5bd7"] : has("smaragd") ? ["green_gem", "Smaragdsplitter", "#2fbf5a"] : has("amethyst") ? ["violet_gem", "Violetter Kristall", "#9b59ff"] : ["magic_gem", "Magischer Kristall", "#9b59ff"];
+  const spec = { modId: cleanId(gem[0] + "_mod"), name: gem[1] + " Mod", info: "", items: [], blocks: [], recipes: [] };
+  const wantsGem = has("erz", "ore", "edelstein", "rubin", "saphir", "kristall", "barren", "schwert", "spitzhacke", "axt", "schaufel", "werkzeug", "rüstung");
+  if (wantsGem || !has("essen", "pizza", "food")) spec.items.push({ id: gem[0], name: gem[1], kind: "item", shape: "gem", color: gem[2] });
+  if (has("schwert", "sword", "waffe")) spec.items.push({ id: gem[0] + "_sword", name: gem[1] + "-Schwert", kind: "sword", material: "diamond", color: gem[2] });
+  if (has("spitzhacke", "pickaxe", "werkzeug")) spec.items.push({ id: gem[0] + "_pickaxe", name: gem[1] + "-Spitzhacke", kind: "pickaxe", material: "diamond", color: gem[2] });
+  if (has("axt", " axe")) spec.items.push({ id: gem[0] + "_axe", name: gem[1] + "-Axt", kind: "axe", material: "diamond", color: gem[2] });
+  if (has("schaufel", "shovel")) spec.items.push({ id: gem[0] + "_shovel", name: gem[1] + "-Schaufel", kind: "shovel", material: "diamond", color: gem[2] });
+  if (has("essen", "food", "pizza", "burger", "kuchen", "snack", "frucht")) spec.items.push({ id: has("pizza") ? "pizza" : has("burger") ? "burger" : "snack", name: has("pizza") ? "Pizza" : has("burger") ? "Burger" : "Snack", kind: "food", color: has("pizza") ? "#e0a030" : "#c08040", nutrition: 6, saturation: 0.6, effect: has("speed", "schnell") ? "speed" : "", seconds: 10, amplifier: 0 });
+  if (has("erz", "ore")) spec.blocks.push({ id: gem[0] + "_ore", name: gem[1] + "erz", kind: "ore", drops: gem[0], hardness: 3, color: gem[2], generate: true, veinSize: 6, perChunk: 8, maxY: 64 });
+  if (has("lampe", "leucht", "licht")) spec.blocks.push({ id: "glow_block", name: "Leuchtblock", kind: "lamp", light: 15, hardness: 0.5, color: "#ffd36b" });
+  if (has("block") && !spec.blocks.length) spec.blocks.push({ id: gem[0] + "_block", name: gem[1] + "block", kind: "block", hardness: 5, color: gem[2] });
+  return spec;
+}
+function modNormalize(spec, base) {
+  const s = { ...base, ...(spec && typeof spec === "object" ? spec : {}) };
+  s.modId = cleanId(s.modId || base.modId, "mein_mod").replace(/^[0-9_]+/, "") || "meinmod";
+  s.name = String(s.name || base.name).slice(0, 40);
+  const seen = new Set();
+  const items = (Array.isArray(s.items) && s.items.length ? s.items : base.items).slice(0, 12).map(it => ({ ...it, id: cleanId(it.id || it.name) })).filter(it => !seen.has(it.id) && seen.add(it.id));
+  const blocks = (Array.isArray(s.blocks) ? s.blocks : base.blocks).slice(0, 8).map(b => ({ ...b, id: cleanId(b.id || b.name) })).filter(b => !seen.has(b.id) && seen.add(b.id));
+  // Was der Auftrag verlangt, muss drin sein, auch wenn die KI es vergessen hat
+  for (const it of base.items) if (!items.some(x => x.kind === it.kind) && !seen.has(it.id)) { items.push(it); seen.add(it.id); }
+  for (const b of base.blocks) if (!blocks.some(x => x.kind === b.kind) && !seen.has(b.id)) { blocks.push(b); seen.add(b.id); }
+  for (const it of items) {
+    it.kind = ["item", "food", "sword", "pickaxe", "axe", "shovel"].includes(it.kind) ? it.kind : "item";
+    it.name = String(it.name || camel(it.id)).slice(0, 40);
+    it.color = /^#?[0-9a-f]{6}$/i.test(it.color || "") ? (it.color[0] === "#" ? it.color : "#" + it.color) : "#9b59ff";
+    it.material = MATERIALS[String(it.material || "").toLowerCase()] || "DIAMOND";
+    it.shape = it.kind === "item" ? (["gem", "orb", "ingot", "stick"].includes(it.shape) ? it.shape : "gem") : it.kind === "food" ? "food" : it.kind;
+    if (it.kind === "food") { it.nutrition = clampN(it.nutrition, 1, 20, 6); it.saturation = clampN(it.saturation, 0, 2, 0.6); it.effect = it.effect ? effectOk(it.effect) : ""; it.seconds = clampN(it.seconds, 1, 600, 10); it.amplifier = Math.round(clampN(it.amplifier, 0, 4, 0)); }
+  }
+  for (const b of blocks) {
+    b.kind = ["ore", "block", "lamp"].includes(b.kind) ? b.kind : "block";
+    b.name = String(b.name || camel(b.id)).slice(0, 40);
+    b.color = /^#?[0-9a-f]{6}$/i.test(b.color || "") ? (b.color[0] === "#" ? b.color : "#" + b.color) : "#9b59ff";
+    b.hardness = clampN(b.hardness, 0.3, 50, b.kind === "ore" ? 3 : 1.5);
+    b.light = Math.round(clampN(b.light, 0, 15, b.kind === "lamp" ? 15 : 0));
+    b.drops = b.drops && items.some(i => i.id === cleanId(b.drops)) ? cleanId(b.drops) : "";
+    b.generate = b.kind === "ore" && b.generate !== false;
+    b.veinSize = Math.round(clampN(b.veinSize, 2, 16, 6)); b.perChunk = Math.round(clampN(b.perChunk, 1, 30, 8)); b.maxY = Math.round(clampN(b.maxY, -60, 200, 64));
+  }
+  s.items = items; s.blocks = blocks;
+  s.recipes = Array.isArray(s.recipes) ? s.recipes.slice(0, 12) : [];
+  // Werkzeuge ohne Rezept bekommen automatisch das klassische Rezept
+  const mat = items.find(i => i.kind === "item");
+  const pat = { sword: [" R ", " R ", " S "], pickaxe: ["RRR", " S ", " S "], axe: ["RR ", "RS ", " S "], shovel: [" R ", " S ", " S "] };
+  for (const it of items) if (pat[it.kind] && !s.recipes.some(r => cleanId(r.result) === it.id))
+    s.recipes.push({ result: it.id, count: 1, pattern: pat[it.kind], key: { R: mat ? mat.id : "diamond", S: "stick" } });
+  return s;
+}
+function modFiles(spec, v) {
+  const I = vinfo(v), id = spec.modId, Cls = /Mod$/.test(camel(id)) ? camel(id) : camel(id) + "Mod", pkg = `com.schmiede.${id}`, dir = `src/main/java/com/schmiede/${id}`;
+  const blockOld = !atLeast(v, "1.20"), regKey = I.regKeySettings, comp = I.components, swordSet = atLeast(v, "1.21.5");
+  const TM = atLeast(v, "1.21.2") ? "ToolMaterial" : "ToolMaterials";
+  const R = "src/main/resources", A = `${R}/assets/${id}`, D = `${R}/data`;
+  const files = [], add = (path, content) => files.push({ path, type: "text", content, closed: true });
+  const own = new Set([...spec.items.map(i => i.id), ...spec.blocks.map(b => b.id)]);
+  // ---- Items ----
+  const imp = new Set(["net.minecraft.item.Item"]), decl = [], groups = {};
+  const grp = { item: "INGREDIENTS", food: "FOOD_AND_DRINK", sword: "COMBAT", pickaxe: "TOOLS", axe: "TOOLS", shovel: "TOOLS" };
+  const oldGrp = { item: "MISC", food: "FOOD", sword: "COMBAT", pickaxe: "TOOLS", axe: "TOOLS", shovel: "TOOLS" };
+  const settings = it => E.old ? `new Item.Settings().group(ItemGroup.${oldGrp[it.kind]})` : "new Item.Settings()";
+  const E = { old: !I.newRegistries };
+  if (E.old) imp.add("net.minecraft.item.ItemGroup");
+  const stat = it => `new StatusEffectInstance(StatusEffects.${it.effect.toUpperCase()}, ${it.seconds * 20}, ${it.amplifier})`;
+  for (const it of spec.items) {
+    const C = it.id.toUpperCase(), mat = `${TM}.${it.material}`;
+    let expr = null, factory = "Item::new", sett = regKey ? "new Item.Settings()" : settings(it);
+    if (it.kind === "food") {
+      if (it.effect) { imp.add("net.minecraft.entity.effect.StatusEffectInstance"); imp.add("net.minecraft.entity.effect.StatusEffects"); }
+      if (!comp) { imp.add("net.minecraft.item.FoodComponent"); sett += `.food(new FoodComponent.Builder().hunger(${it.nutrition}).saturationModifier(${it.saturation}f)${it.effect ? `.statusEffect(${stat(it)}, 1.0f)` : ""}.build())`; }
+      else if (!regKey) { imp.add("net.minecraft.component.type.FoodComponent"); sett += `.food(new FoodComponent.Builder().nutrition(${it.nutrition}).saturationModifier(${it.saturation}f)${it.effect ? `.statusEffect(${stat(it)}, 1.0f)` : ""}.build())`; }
+      else {
+        imp.add("net.minecraft.component.type.FoodComponent");
+        if (it.effect) { imp.add("net.minecraft.component.type.ConsumableComponents"); imp.add("net.minecraft.item.consume.ApplyEffectsConsumeEffect"); }
+        sett += `.food(new FoodComponent.Builder().nutrition(${it.nutrition}).saturationModifier(${it.saturation}f).build()${it.effect ? `, ConsumableComponents.food().consumeEffect(new ApplyEffectsConsumeEffect(${stat(it)}, 1.0f)).build()` : ""})`;
+      }
+    }
+    const tool = { sword: ["SwordItem", 3, -2.4], pickaxe: ["PickaxeItem", 1, -2.8], axe: ["AxeItem", 6, -3.1], shovel: ["ShovelItem", 1.5, -3.0] }[it.kind];
+    if (tool) {
+      const [K, dmg, spd] = tool, intDmg = it.kind === "sword" || it.kind === "pickaxe";
+      if (atLeast(v, "1.21.2")) imp.add("net.minecraft.item.ToolMaterial"); else imp.add("net.minecraft.item.ToolMaterials");
+      if (swordSet && (it.kind === "sword" || it.kind === "pickaxe")) { sett += `.${it.kind}(${mat}, ${dmg}f, ${spd}f)`; }
+      else {
+        imp.add(`net.minecraft.item.${K}`);
+        if (!comp) expr = `new ${K}(${mat}, ${intDmg ? Math.round(dmg) : dmg + "f"}, ${spd}f, ${sett})`;
+        else if (!regKey) expr = `new ${K}(${mat}, ${sett}.attributeModifiers(${K}.createAttributeModifiers(${mat}, ${it.kind === "sword" ? Math.round(dmg) : dmg + "f"}, ${spd}f)))`;
+        else factory = `s -> new ${K}(${mat}, ${dmg}f, ${spd}f, s)`;
+      }
+    }
+    if (!regKey && !expr) expr = `new Item(${sett})`;
+    decl.push(regKey ? `    public static final Item ${C} = register("${it.id}", ${factory}, ${sett});` : `    public static final Item ${C} = register("${it.id}", ${expr});`);
+    (groups[grp[it.kind]] = groups[grp[it.kind]] || []).push(C);
+  }
+  let regFn;
+  if (E.old) { imp.add("net.minecraft.util.Identifier"); imp.add("net.minecraft.util.registry.Registry"); regFn = `    private static Item register(String name, Item item) {\n        return Registry.register(Registry.ITEM, new Identifier(${Cls}.MOD_ID, name), item);\n    }`; }
+  else if (!regKey) { ["net.minecraft.util.Identifier", "net.minecraft.registry.Registries", "net.minecraft.registry.Registry"].forEach(x => imp.add(x)); regFn = `    private static Item register(String name, Item item) {\n        return Registry.register(Registries.ITEM, ${I.identOf ? "Identifier.of" : "new Identifier"}(${Cls}.MOD_ID, name), item);\n    }`; }
+  else { ["java.util.function.Function", "net.minecraft.util.Identifier", "net.minecraft.registry.Registries", "net.minecraft.registry.Registry", "net.minecraft.registry.RegistryKey", "net.minecraft.registry.RegistryKeys"].forEach(x => imp.add(x)); regFn = `    private static Item register(String name, Function<Item.Settings, Item> factory, Item.Settings settings) {\n        RegistryKey<Item> key = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(${Cls}.MOD_ID, name));\n        return Registry.register(Registries.ITEM, key, factory.apply(settings.registryKey(key)));\n    }`; }
+  let initBody = "";
+  if (!E.old) { imp.add("net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents"); imp.add("net.minecraft.item.ItemGroups"); initBody = Object.entries(groups).map(([g, list]) => `        ItemGroupEvents.modifyEntriesEvent(ItemGroups.${g}).register(entries -> {\n${list.map(c => `            entries.add(${c});`).join("\n")}\n        });`).join("\n"); }
+  add(`${dir}/ModItems.java`, `package ${pkg};\n\n${[...imp].sort().map(x => `import ${x};`).join("\n")}\n\npublic class ModItems {\n${decl.join("\n")}\n\n${regFn}\n\n    public static void init() {\n${initBody}\n    }\n}\n`);
+  // ---- Blöcke ----
+  if (spec.blocks.length) {
+    const bi = new Set(["net.minecraft.block.Block", "net.minecraft.item.BlockItem", "net.minecraft.item.Item"]), bdecl = [];
+    const bset = b => blockOld
+      ? `FabricBlockSettings.of(Material.STONE).strength(${b.hardness}f)${b.kind !== "lamp" ? ".requiresTool()" : ""}${b.light ? `.luminance(${b.light})` : ""}`
+      : `AbstractBlock.Settings.create().strength(${b.hardness}f)${b.kind !== "lamp" ? ".requiresTool()" : ""}${b.light ? `.luminance(state -> ${b.light})` : ""}`;
+    if (blockOld) { bi.add("net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings"); bi.add("net.minecraft.block.Material"); } else bi.add("net.minecraft.block.AbstractBlock");
+    let bReg;
+    if (E.old) { ["net.minecraft.util.Identifier", "net.minecraft.util.registry.Registry", "net.minecraft.item.ItemGroup"].forEach(x => bi.add(x)); bReg = `    private static Block register(String name, Block block) {\n        Identifier id = new Identifier(${Cls}.MOD_ID, name);\n        Registry.register(Registry.ITEM, id, new BlockItem(block, new Item.Settings().group(ItemGroup.BUILDING_BLOCKS)));\n        return Registry.register(Registry.BLOCK, id, block);\n    }`; }
+    else if (!regKey) { ["net.minecraft.util.Identifier", "net.minecraft.registry.Registries", "net.minecraft.registry.Registry"].forEach(x => bi.add(x)); bReg = `    private static Block register(String name, Block block) {\n        Identifier id = ${I.identOf ? "Identifier.of" : "new Identifier"}(${Cls}.MOD_ID, name);\n        Registry.register(Registries.ITEM, id, new BlockItem(block, new Item.Settings()));\n        return Registry.register(Registries.BLOCK, id, block);\n    }`; }
+    else { ["java.util.function.Function", "net.minecraft.util.Identifier", "net.minecraft.registry.Registries", "net.minecraft.registry.Registry", "net.minecraft.registry.RegistryKey", "net.minecraft.registry.RegistryKeys"].forEach(x => bi.add(x)); bReg = `    private static Block register(String name, Function<AbstractBlock.Settings, Block> factory, AbstractBlock.Settings settings) {\n        Identifier id = Identifier.of(${Cls}.MOD_ID, name);\n        RegistryKey<Block> blockKey = RegistryKey.of(RegistryKeys.BLOCK, id);\n        Block block = factory.apply(settings.registryKey(blockKey));\n        RegistryKey<Item> itemKey = RegistryKey.of(RegistryKeys.ITEM, id);\n        Registry.register(Registries.ITEM, itemKey, new BlockItem(block, new Item.Settings().registryKey(itemKey)));\n        return Registry.register(Registries.BLOCK, blockKey, block);\n    }`; }
+    for (const b of spec.blocks) bdecl.push(regKey ? `    public static final Block ${b.id.toUpperCase()} = register("${b.id}", Block::new, ${bset(b)});` : `    public static final Block ${b.id.toUpperCase()} = register("${b.id}", new Block(${bset(b)}));`);
+    let bInit = "";
+    if (!E.old) { bi.add("net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents"); bi.add("net.minecraft.item.ItemGroups"); bInit = `        ItemGroupEvents.modifyEntriesEvent(ItemGroups.BUILDING_BLOCKS).register(entries -> {\n${spec.blocks.map(b => `            entries.add(${b.id.toUpperCase()});`).join("\n")}\n        });`; }
+    add(`${dir}/ModBlocks.java`, `package ${pkg};\n\n${[...bi].sort().map(x => `import ${x};`).join("\n")}\n\npublic class ModBlocks {\n${bdecl.join("\n")}\n\n${bReg}\n\n    public static void init() {\n${bInit}\n    }\n}\n`);
+  }
+  // ---- Hauptklasse ----
+  const ores = spec.blocks.filter(b => b.generate && atLeast(v, "1.19.3"));
+  const mi = new Set(["net.fabricmc.api.ModInitializer"]);
+  if (atLeast(v, "1.18")) { mi.add("org.slf4j.Logger"); mi.add("org.slf4j.LoggerFactory"); } else { mi.add("org.apache.logging.log4j.LogManager"); mi.add("org.apache.logging.log4j.Logger"); }
+  if (ores.length) ["net.fabricmc.fabric.api.biome.v1.BiomeModifications", "net.fabricmc.fabric.api.biome.v1.BiomeSelectors", "net.minecraft.registry.RegistryKey", "net.minecraft.registry.RegistryKeys", "net.minecraft.util.Identifier", "net.minecraft.world.gen.GenerationStep"].forEach(x => mi.add(x));
+  add(`${dir}/${Cls}.java`, `package ${pkg};\n\n${[...mi].sort().map(x => `import ${x};`).join("\n")}\n\npublic class ${Cls} implements ModInitializer {\n    public static final String MOD_ID = "${id}";\n    public static final Logger LOGGER = ${atLeast(v, "1.18") ? "LoggerFactory.getLogger(MOD_ID)" : "LogManager.getLogger(MOD_ID)"};\n\n    @Override\n    public void onInitialize() {\n        ModItems.init();\n${spec.blocks.length ? "        ModBlocks.init();\n" : ""}${ores.map(b => `        BiomeModifications.addFeature(BiomeSelectors.foundInOverworld(), GenerationStep.Feature.UNDERGROUND_ORES,\n                RegistryKey.of(RegistryKeys.PLACED_FEATURE, ${I.identOf ? "Identifier.of" : "new Identifier"}(MOD_ID, "${b.id}")));\n`).join("")}        LOGGER.info("${spec.name.replace(/"/g, "")} geladen");\n    }\n}\n`);
+  // ---- fabric.mod.json ----
+  add(`${R}/fabric.mod.json`, JSON.stringify({ schemaVersion: 1, id, version: "${version}", name: spec.name, description: spec.info || spec.name, authors: ["Block-Schmiede"], license: "MIT", icon: `assets/${id}/icon.png`, environment: "*", entrypoints: { main: [`${pkg}.${Cls}`] }, depends: { fabricloader: "*", "fabric-api": "*", minecraft: `~${v}`, java: `>=${I.java}` } }, null, 2) + "\n");
+  // ---- Assets: Modelle, Texturen, Sprache ----
+  const de = {}, en = {};
+  spec.items.forEach((it, n) => {
+    const handheld = ["sword", "pickaxe", "axe", "shovel"].includes(it.kind);
+    add(`${A}/models/item/${it.id}.json`, `{ "parent": "minecraft:item/${handheld ? "handheld" : "generated"}", "textures": { "layer0": "${id}:item/${it.id}" } }\n`);
+    if (I.itemDefs) add(`${A}/items/${it.id}.json`, `{ "model": { "type": "minecraft:model", "model": "${id}:item/${it.id}" } }\n`);
+    files.push(textureFile(`${A}/textures/item/${it.id}.png`, it.shape, it.color, n + 1));
+    de[`item.${id}.${it.id}`] = it.name; en[`item.${id}.${it.id}`] = it.nameEn || it.name;
+  });
+  const sg = I.singular, lootDir = sg ? "loot_table" : "loot_tables", tagDir = sg ? "block" : "blocks";
+  spec.blocks.forEach((b, n) => {
+    add(`${A}/blockstates/${b.id}.json`, `{ "variants": { "": { "model": "${id}:block/${b.id}" } } }\n`);
+    add(`${A}/models/block/${b.id}.json`, `{ "parent": "minecraft:block/cube_all", "textures": { "all": "${id}:block/${b.id}" } }\n`);
+    add(`${A}/models/item/${b.id}.json`, `{ "parent": "${id}:block/${b.id}" }\n`);
+    if (I.itemDefs) add(`${A}/items/${b.id}.json`, `{ "model": { "type": "minecraft:model", "model": "${id}:block/${b.id}" } }\n`);
+    files.push(textureFile(`${A}/textures/block/${b.id}.png`, b.kind === "ore" ? "ore" : b.kind === "lamp" ? "lamp" : "block", b.color, n + 20));
+    add(`${D}/${id}/${lootDir}/blocks/${b.id}.json`, `{ "type": "minecraft:block", "pools": [ { "rolls": 1, "entries": [ { "type": "minecraft:item", "name": "${id}:${b.drops || b.id}" } ], "conditions": [ { "condition": "minecraft:survives_explosion" } ] } ] }\n`);
+    de[`block.${id}.${b.id}`] = de[`item.${id}.${b.id}`] = b.name; en[`block.${id}.${b.id}`] = en[`item.${id}.${b.id}`] = b.nameEn || b.name;
+    if (b.generate && atLeast(v, "1.19.3")) {
+      add(`${D}/${id}/worldgen/configured_feature/${b.id}.json`, `{ "type": "minecraft:ore", "config": { "size": ${b.veinSize}, "discard_chance_on_air_exposure": 0.0, "targets": [ { "target": { "predicate_type": "minecraft:tag_match", "tag": "minecraft:stone_ore_replaceables" }, "state": { "Name": "${id}:${b.id}" } } ] } }\n`);
+      add(`${D}/${id}/worldgen/placed_feature/${b.id}.json`, `{ "feature": "${id}:${b.id}", "placement": [ { "type": "minecraft:count", "count": ${b.perChunk} }, { "type": "minecraft:in_square" }, { "type": "minecraft:height_range", "height": { "type": "minecraft:trapezoid", "min_inclusive": { "above_bottom": 0 }, "max_inclusive": { "absolute": ${b.maxY} } } }, { "type": "minecraft:biome" } ] }\n`);
+    }
+  });
+  const pick = spec.blocks.filter(b => b.kind !== "lamp");
+  if (pick.length) {
+    add(`${D}/minecraft/tags/${tagDir}/mineable/pickaxe.json`, JSON.stringify({ replace: false, values: pick.map(b => `${id}:${b.id}`) }) + "\n");
+    const iron = pick.filter(b => b.hardness >= 3);
+    if (iron.length) add(`${D}/minecraft/tags/${tagDir}/needs_iron_tool.json`, JSON.stringify({ replace: false, values: iron.map(b => `${id}:${b.id}`) }) + "\n");
+  }
+  add(`${A}/lang/de_de.json`, JSON.stringify(de, null, 2) + "\n");
+  add(`${A}/lang/en_us.json`, JSON.stringify(en, null, 2) + "\n");
+  const first = files.find(f => f.type === "image");
+  if (first) files.push({ ...first, path: `${A}/icon.png` });
+  // ---- Rezepte ----
+  spec.recipes.forEach((rec, n) => {
+    rec._own = own;
+    const name = cleanId(rec.result) + (spec.recipes.slice(0, n).some(r => cleanId(r.result) === cleanId(rec.result)) ? "_" + n : "");
+    add(`${D}/${id}/${sg ? "recipe" : "recipes"}/${name}.json`, recipeJson(v, rec, id));
+  });
+  return files;
+}
+
+/* ---------- Datapack ---------- */
+const GAMERULES = ["keepInventory", "doDaylightCycle", "doWeatherCycle", "doMobSpawning", "mobGriefing", "doFireTick", "doInsomnia", "naturalRegeneration", "showDeathMessages", "doImmediateRespawn", "playersSleepingPercentage"];
+const MOBS = ["zombie", "skeleton", "creeper", "spider", "enderman", "husk", "drowned", "stray", "witch", "pillager", "piglin", "cow", "pig", "sheep", "chicken", "wolf"];
+function dpDefaults(desc) {
+  const d = desc.toLowerCase(), has = (...w) => w.some(x => d.includes(x));
+  const spec = { namespace: "schmiede", name: "Mein Datapack", info: "", welcome: null, playtime: false, deaths: false, effects: [], mobs: [], recipes: [], onEat: [], gamerules: {} };
+  if (has("kit", "bekommt", "bekommen", "starter", "geben", "begrüß", "begrüss", "willkommen")) spec.welcome = { message: "Willkommen!", color: "gold", items: has("kit", "starter", "bekommt", "bekommen", "geben") ? [{ id: "bread", count: 5 }, { id: "stone_sword", count: 1 }, { id: "torch", count: 16 }] : [] };
+  if (has("zähl", "zaehl", "spielzeit", "timer", "zeit", "punkte", "score")) spec.playtime = true;
+  if (has("tod", "tode", "stirbt", "sterben", "death")) spec.deaths = true;
+  for (const m of MOBS) { const de = { zombie: "zombie", skeleton: "skelett", creeper: "creeper", spider: "spinne", enderman: "enderman", cow: "kuh", pig: "schwein", sheep: "schaf", chicken: "huhn", wolf: "wolf" }[m] || m; if (d.includes(de)) spec.mobs.push({ mob: m, armor: has("rüstung", "ruestung", "armor") ? "iron" : "none", effect: has("schnell", "speed") ? "speed" : has("stark", "stärke") ? "strength" : "", amplifier: 0 }); }
+  if (has("effekt", "sprung", "nachtsicht", "unsichtbar") || (has("speed", "schnell") && !spec.mobs.length)) spec.effects.push({ effect: has("sprung") ? "jump_boost" : has("nachtsicht") ? "night_vision" : has("unsichtbar") ? "invisibility" : "speed", amplifier: 0, when: has("wasser") ? "water" : has("nacht") ? "night" : "always" });
+  if (has("inventar behalten", "keepinventory", "behält", "behaelt", "behalten")) spec.gamerules.keepInventory = true;
+  if (has("isst", "essen", "gegessen")) spec.onEat.push({ item: "golden_apple", effect: "regeneration", seconds: 10, amplifier: 1, message: "Mmh, lecker!" });
+  return spec;
+}
+function dpNormalize(spec, base) {
+  const s = { ...base, ...(spec && typeof spec === "object" ? spec : {}) };
+  s.namespace = cleanId(s.namespace, "schmiede").replace(/^minecraft$/, "schmiede");
+  s.name = String(s.name || base.name).slice(0, 40);
+  const arr = (a, b, n) => (Array.isArray(a) ? a : b).slice(0, n);
+  s.effects = arr(s.effects, base.effects, 8).map(e => ({ effect: effectOk(e.effect), amplifier: Math.round(clampN(e.amplifier, 0, 4, 0)), when: ["always", "water", "night", "holding"].includes(e.when) ? e.when : "always", item: cleanId(e.item, "diamond_sword") }));
+  s.mobs = arr(s.mobs, base.mobs, 6).filter(m => MOBS.includes(cleanId(m.mob))).map(m => ({ mob: cleanId(m.mob), armor: ["leather", "chainmail", "iron", "golden", "gold", "diamond", "netherite"].includes(m.armor) ? (m.armor === "gold" ? "golden" : m.armor) : "none", effect: m.effect ? effectOk(m.effect) : "", amplifier: Math.round(clampN(m.amplifier, 0, 4, 0)) }));
+  s.onEat = arr(s.onEat, base.onEat, 4).map(e => ({ item: cleanId(e.item, "golden_apple"), effect: e.effect ? effectOk(e.effect) : "", seconds: Math.round(clampN(e.seconds, 1, 600, 10)), amplifier: Math.round(clampN(e.amplifier, 0, 4, 0)), message: String(e.message || "").slice(0, 80) }));
+  s.recipes = arr(s.recipes, base.recipes, 8);
+  if (s.welcome && typeof s.welcome === "object") s.welcome = { message: String(s.welcome.message || "Willkommen!").slice(0, 100), color: cleanId(s.welcome.color, "gold"), items: arr(s.welcome.items, [], 9).map(i => ({ id: cleanId(i.id, "bread"), count: Math.round(clampN(i.count, 1, 64, 1)), name: i.name ? String(i.name).slice(0, 40) : "" })) };
+  else s.welcome = base.welcome;
+  s.playtime = !!s.playtime || base.playtime; s.deaths = !!s.deaths || base.deaths;
+  // Was der Auftrag verlangt, bleibt drin
+  for (const m of base.mobs) if (!s.mobs.some(x => x.mob === m.mob)) s.mobs.push(m);
+  if (!s.effects.length && base.effects.length) s.effects = base.effects;
+  if (!s.onEat.length && base.onEat.length) s.onEat = base.onEat;
+  const gr = {};
+  for (const [k, val] of Object.entries({ ...base.gamerules, ...(s.gamerules || {}) })) if (GAMERULES.includes(k)) gr[k] = typeof val === "number" ? Math.round(val) : !!val;
+  s.gamerules = gr;
+  return s;
+}
+function dpFiles(spec, v) {
+  const I = vinfo(v), ns = spec.namespace, fn = I.singular ? "function" : "functions", F = [];
+  const add = (path, content) => F.push({ path, type: "text", content, closed: true });
+  const txt = (t, color) => I.snbtText ? `{text:${JSON.stringify(t)},color:"${color}"}` : JSON.stringify({ text: t, color });
+  const chat = (t, color) => JSON.stringify({ text: t, color });       // tellraw versteht diese Form in allen Versionen
+  const load = [`# ${spec.name}: wird beim Laden ausgeführt`], tick = [`# ${spec.name}: läuft 20-mal pro Sekunde`], extra = {};
+  const fx = (target, e, secs, amp) => `effect give ${target} minecraft:${e} ${secs} ${amp} true`;
+  if (spec.welcome) {
+    const w = [`# Begrüssung und Start-Paket, einmal pro Spieler`];
+    for (const it of spec.welcome.items) {
+      if (it.name) w.push(!I.components ? `give @s minecraft:${it.id}{display:{Name:'${JSON.stringify({ text: it.name, color: "gold" })}'}} ${it.count}` : !I.snbtText ? `give @s minecraft:${it.id}[custom_name='${JSON.stringify({ text: it.name, color: "gold" })}'] ${it.count}` : `give @s minecraft:${it.id}[custom_name={text:${JSON.stringify(it.name)},color:"gold"}] ${it.count}`);
+      else w.push(`give @s minecraft:${it.id} ${it.count}`);
+    }
+    w.push(`tellraw @s ${chat(spec.welcome.message, spec.welcome.color)}`, `tag @s add ${ns}_begruesst`);
+    extra.willkommen = w;
+    tick.push(`execute as @a[tag=!${ns}_begruesst] run function ${ns}:willkommen`);
+  }
+  if (spec.playtime) {
+    load.push(`scoreboard objectives add ${ns}_ticks dummy`, `scoreboard objectives add ${ns}_zeit dummy ${txt("Spielzeit (min)", "gold")}`, `scoreboard objectives setdisplay sidebar ${ns}_zeit`);
+    tick.push(`scoreboard players add @a ${ns}_ticks 1`, `execute as @a[scores={${ns}_ticks=1200..}] run scoreboard players add @s ${ns}_zeit 1`, `scoreboard players set @a[scores={${ns}_ticks=1200..}] ${ns}_ticks 0`);
+  }
+  if (spec.deaths) load.push(`scoreboard objectives add ${ns}_tode deathCount ${txt("Tode", "red")}`, `scoreboard objectives setdisplay ${spec.playtime ? "list" : "sidebar"} ${ns}_tode`);
+  if (spec.effects.some(e => e.when === "night")) load.push(`scoreboard objectives add ${ns}_uhr dummy`), tick.push(`execute store result score #zeit ${ns}_uhr run time query daytime`);
+  for (const e of spec.effects) {
+    if (e.when === "always") tick.push(fx("@a", e.effect, 15, e.amplifier));
+    if (e.when === "water") tick.push(`execute as @a at @s if block ~ ~ ~ minecraft:water run ${fx("@s", e.effect, 15, e.amplifier)}`);
+    if (e.when === "night") tick.push(`execute if score #zeit ${ns}_uhr matches 13000..23000 run ${fx("@a", e.effect, 15, e.amplifier)}`);
+    if (e.when === "holding") tick.push(atLeast(v, "1.20.5") ? `execute as @a if items entity @s weapon.mainhand minecraft:${e.item} run ${fx("@s", e.effect, 15, e.amplifier)}` : fx(`@a[nbt={SelectedItem:{id:"minecraft:${e.item}"}}]`, e.effect, 15, e.amplifier));
+  }
+  for (const m of spec.mobs) {
+    const f = [`# Ausrüstung für ${m.mob}, einmal pro Mob`];
+    if (m.armor !== "none") for (const [slot, part] of [["head", "helmet"], ["chest", "chestplate"], ["legs", "leggings"], ["feet", "boots"]]) f.push(atLeast(v, "1.17") ? `item replace entity @s armor.${slot} with minecraft:${m.armor}_${part}` : `replaceitem entity @s armor.${slot} minecraft:${m.armor}_${part}`);
+    if (m.effect) f.push(fx("@s", m.effect, atLeast(v, "1.19.4") ? "infinite" : 1000000, m.amplifier));
+    f.push(`tag @s add ${ns}_fertig`);
+    extra[`mob_${m.mob}`] = f;
+    tick.push(`execute as @e[type=minecraft:${m.mob},tag=!${ns}_fertig] run function ${ns}:mob_${m.mob}`);
+  }
+  for (const [k, val] of Object.entries(spec.gamerules)) load.push(`gamerule ${k} ${val}`);
+  load.push(`tellraw @a ${chat(spec.name + " geladen", "green")}`);
+  const adv = I.singular ? "advancement" : "advancements";
+  for (const e of spec.onEat) {
+    const name = `isst_${e.item}`;
+    add(`data/${ns}/${adv}/${name}.json`, JSON.stringify({ criteria: { gegessen: { trigger: "minecraft:consume_item", conditions: { item: I.components ? { items: `minecraft:${e.item}` } : { items: [`minecraft:${e.item}`] } } } }, rewards: { function: `${ns}:${name}` } }, null, 2) + "\n");
+    extra[name] = [`# Wenn jemand ${e.item} isst`, ...(e.effect ? [fx("@s", e.effect, e.seconds, e.amplifier)] : []), ...(e.message ? [`tellraw @s ${chat(e.message, "yellow")}`] : []), `advancement revoke @s only ${ns}:${name}`];
+  }
+  spec.recipes.forEach((rec, n) => add(`data/${ns}/${I.singular ? "recipe" : "recipes"}/${cleanId(rec.result, "rezept")}${n ? "_" + n : ""}.json`, recipeJson(v, rec, null)));
+  add("pack.mcmeta", JSON.stringify({ pack: { pack_format: I.pf, description: spec.info || spec.name } }, null, 2) + "\n");
+  add(`data/minecraft/tags/${fn}/load.json`, JSON.stringify({ values: [`${ns}:load`] }) + "\n");
+  add(`data/${ns}/${fn}/load.mcfunction`, load.join("\n") + "\n");
+  if (tick.length > 1) { add(`data/minecraft/tags/${fn}/tick.json`, JSON.stringify({ values: [`${ns}:tick`] }) + "\n"); add(`data/${ns}/${fn}/tick.mcfunction`, tick.join("\n") + "\n"); }
+  for (const [name, lines] of Object.entries(extra)) add(`data/${ns}/${fn}/${name}.mcfunction`, lines.join("\n") + "\n");
+  return F;
+}
+
+const MOD_KIT_PROMPT = `Du bist die Design-KI der Block-Schmiede. Ein Spieler beschreibt eine Fabric-Mod für Minecraft. Du schreibst KEINEN Code, sondern entwirfst nur den Inhalt. Die Werkstatt baut daraus Java-Code, Modelle, Texturen und Rezepte.
+
+Antworte NUR mit einem JSON-Objekt:
+{"modId": "kleinbuchstaben_mit_unterstrich", "name": "Name der Mod", "info": "ein Satz auf Deutsch",
+ "items": [{"id": "ruby", "name": "Rubin", "kind": "item|food|sword|pickaxe|axe|shovel", "shape": "gem|orb|ingot|stick (nur bei item)", "color": "#RRGGBB",
+            "material": "wood|stone|iron|gold|diamond|netherite (nur Werkzeuge)", "nutrition": 1-20, "saturation": 0-2, "effect": "speed|strength|regeneration|jump_boost|night_vision|... (nur food, sonst leer)", "seconds": 1-600, "amplifier": 0-4}],
+ "blocks": [{"id": "ruby_ore", "name": "Rubinerz", "kind": "ore|block|lamp", "color": "#RRGGBB", "hardness": 0.5-50, "light": 0-15, "drops": "ruby (id eines Items oder leer)", "generate": true, "veinSize": 2-16, "perChunk": 1-30, "maxY": -60-200}],
+ "recipes": [{"result": "ruby_sword", "count": 1, "pattern": [" R ", " R ", " S "], "key": {"R": "ruby", "S": "stick"}}]}
+Für Werkzeuge musst du kein Rezept angeben, das macht die Werkstatt. Eigene Items im Rezept ohne Namespace schreiben, Minecraft-Items auch (z.B. "stick").`;
+const DP_KIT_PROMPT = `Du bist die Design-KI der Block-Schmiede. Ein Spieler beschreibt ein Minecraft-Datapack. Du schreibst KEINE Befehle, sondern entwirfst nur den Inhalt. Die Werkstatt baut daraus die Funktionen in der richtigen Schreibweise.
+
+Antworte NUR mit einem JSON-Objekt (Felder, die nicht gebraucht werden, leer lassen):
+{"namespace": "kleinbuchstaben", "name": "Name", "info": "ein Satz auf Deutsch",
+ "welcome": {"message": "Begrüssung im Chat", "color": "gold|green|aqua|red|yellow|light_purple", "items": [{"id": "bread", "count": 5, "name": "optionaler Name"}]} oder null,
+ "playtime": true/false (Spielzeit-Zähler in der Seitenleiste), "deaths": true/false (Tode zählen),
+ "effects": [{"effect": "speed|jump_boost|night_vision|strength|regeneration|...", "amplifier": 0-4, "when": "always|water|night|holding", "item": "diamond_sword (nur bei holding)"}],
+ "mobs": [{"mob": "zombie|skeleton|creeper|spider|...", "armor": "none|leather|chainmail|iron|golden|diamond|netherite", "effect": "speed|strength|... oder leer", "amplifier": 0-4}],
+ "onEat": [{"item": "golden_apple", "effect": "regeneration", "seconds": 10, "amplifier": 1, "message": "Text"}],
+ "recipes": [{"result": "diamond", "count": 1, "shapeless": ["coal", "coal", "coal"]}],
+ "gamerules": {"keepInventory": true}}`;
+
+/* Baukasten-Bau für Mods und Datapacks */
+async function kitBuild(mode, desc) {
+  if (state.busy) return;
+  const version = state.version, key = $("brain").value, t0 = Date.now();
+  state.busy = true; state.followLast = false;
+  state.ctl = new AbortController();
+  const before = { project: state.project, projMode: state.projMode, projVersion: state.projVersion, isExample: state.isExample };
+  state.projMode = mode; state.projVersion = version; state.isExample = false;
+  state.project = { name: "", info: "", files: [], guide: [], request: desc };
+  $("go").hidden = true; $("stop").hidden = false;
+  setStatus("work", "KI startet …");
+  renderProject(true);
+  const base = mode === "mod" ? modDefaults(desc) : dpDefaults(desc);
+  let ai = null;
+  try {
+    setStatus("work", `Schritt 1 von 2: Die KI entwirft ${mode === "mod" ? "deine Mod" : "dein Datapack"} …`);
+    const res = await Brain.generate(key, [
+      { role: "system", content: mode === "mod" ? MOD_KIT_PROMPT : DP_KIT_PROMPT },
+      { role: "user", content: `AUFTRAG DES SPIELERS:\n${desc}\n\nMinecraft-Version: ${version}\nVorschlag der Werkstatt (verbessere ihn passend zum Auftrag, gib deutsche Namen): ${JSON.stringify(base)}` }
+    ], { signal: state.ctl.signal, maxTokens: 1400, onProgress: r => setStatus("work", progressText(r)),
+      onText: ({ text }) => { $("loadbar").hidden = true; setStatus("work", `Schritt 1 von 2: Die KI entwirft … (${text.length} Zeichen)`); } });
+    const a = res.text.indexOf("{"), b = res.text.lastIndexOf("}");
+    if (a >= 0 && b > a) { try { ai = JSON.parse(res.text.slice(a, b + 1)); } catch { try { ai = JSON.parse(res.text.slice(a, b + 1).replace(/,\s*([}\]])/g, "$1")); } catch {} } }
+    console.debug("[Block-Schmiede] Entwurf:", res.text);
+  } catch (e) {
+    if (e && e.code === "cancelled") { finish("err", "Gestoppt."); Object.assign(state, before); state.rev++; renderProject(false); return; }
+    console.debug("[Block-Schmiede] Entwurf fehlgeschlagen:", e);
+  }
+  setStatus("work", "Schritt 2 von 2: Baue die Dateien aus geprüften Bausteinen …");
+  const spec = mode === "mod" ? modNormalize(ai, base) : dpNormalize(ai, base);
+  const p = { name: spec.name, info: spec.info || desc.slice(0, 140), request: desc, design: spec, files: mode === "mod" ? modFiles(spec, version) : dpFiles(spec, version), guide: [] };
+  if (mode === "mod") {
+    await applyFabricScaffold(p, version);
+    p.guide = [
+      `Installiere Java ${vinfo(version).java} (Temurin) und IntelliJ IDEA Community.`,
+      "Entpacke die ZIP und öffne den Ordner in IntelliJ mit „Open“. Warte, bis Gradle fertig geladen hat.",
+      "Starte im Gradle-Fenster „runClient“ zum Ausprobieren oder „build“ für die fertige .jar-Datei (in build/libs).",
+      "Lege die .jar zusammen mit Fabric API in den mods-Ordner deines Fabric-Profils (oder nutze den Block-Schmiede Starter)."
+    ];
+  } else {
+    p.guide = ["Lade die ZIP herunter.", "Lege sie in .minecraft/saves/<deine Welt>/datapacks (oder nutze den Block-Schmiede Starter).", "Tippe im Spiel /reload ein und prüfe mit /datapack list."];
+  }
+  state.project = p;
+  finish("ok", `Fertig in ${Math.max(1, Math.round((Date.now() - t0) / 1000))} Sekunden${ai ? "" : " (ohne KI-Entwurf, mit dem Vorschlag der Werkstatt)"}.`);
+  store.set("last-project", JSON.stringify({ raw: serialize(state.project), mode, version }));
+  state.rev++;
+  renderProject(false);
+  await selfRepair(0);
+}
+
 /* Schnell: alles in einem Stück */
 function quickBuild(desc) {
   const ex = exampleFor(state.mode, state.version);
@@ -2842,7 +3238,7 @@ function quickBuild(desc) {
 function buildNew() {
   const desc = $("desc").value.trim();
   if (!desc) { toast("Schreib zuerst, was gebaut werden soll."); $("desc").focus(); return; }
-  if (state.mode === "shader" && $("kit").checked) shaderKitBuild(desc);
+  if ($("kit").checked) { if (state.mode === "shader") shaderKitBuild(desc); else kitBuild(state.mode, desc); }
   else if ($("deep").checked) deepBuild(desc); else quickBuild(desc);
 }
 function buildChange(kind) {
