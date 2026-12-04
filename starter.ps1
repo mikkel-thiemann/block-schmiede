@@ -163,7 +163,9 @@ switch ($art) {
                 New-Item -ItemType Directory -Force $modsDir | Out-Null
                 foreach ($projekt in @('sodium', 'iris')) {
                     $url = "https://api.modrinth.com/v2/project/$projekt/version?loaders=%5B%22fabric%22%5D&game_versions=%5B%22$version%22%5D"
-                    $vers = @(Invoke-RestMethod $url -Headers @{ 'User-Agent' = 'block-schmiede-starter' })
+                    # Windows PowerShell packt JSON-Listen in ein Objekt: erst ausrollen
+                    $antwort = Invoke-RestMethod $url -Headers @{ 'User-Agent' = 'block-schmiede-starter' }
+                    $vers = @($antwort | ForEach-Object { $_ })
                     $wahl = @($vers | Where-Object { $_.version_type -eq 'release' }) + $vers | Select-Object -First 1
                     if (-not $wahl) { Schreib "Keine $projekt-Version fuer $version gefunden." 'Red'; continue }
                     $datei = $wahl.files | Where-Object { $_.primary } | Select-Object -First 1
